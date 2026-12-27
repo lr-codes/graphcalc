@@ -5,10 +5,42 @@ use eframe::egui::{self, Color32, RichText};
 use math_core::{DualEnv, EvalEnv, RiemannMethod};
 use renderer::{ColorMode3D, ProjectionMode};
 
+/// Dibuja una fila limpia de intervalo matemático: `var ∈ [ min , max ]`.
+pub fn interval_row(ui: &mut egui::Ui, var: &str, min: &mut f64, max: &mut f64) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{var} ∈ [")).monospace().small());
+        let drag_min = egui::DragValue::new(min)
+            .speed(0.1)
+            .max_decimals(3)
+            .min_decimals(1);
+        if ui.add_sized([74.0, 20.0], drag_min).changed() {
+            if *min >= *max {
+                *max = *min + 0.1;
+            }
+            changed = true;
+        }
+        ui.label(RichText::new(",").monospace().small());
+        let drag_max = egui::DragValue::new(max)
+            .speed(0.1)
+            .max_decimals(3)
+            .min_decimals(1);
+        if ui.add_sized([74.0, 20.0], drag_max).changed() {
+            if *max <= *min {
+                *min = *max - 0.1;
+            }
+            changed = true;
+        }
+        ui.label(RichText::new("]").monospace().small());
+    });
+    changed
+}
+
 pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
     egui::SidePanel::left("expressions_panel")
-        .default_width(320.0)
-        .min_width(265.0)
+        .default_width(400.0)
+        .min_width(340.0)
+        .max_width(640.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.add_space(4.0);
@@ -90,16 +122,21 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 5.0, color);
 
-                    let title = match curve.kind {
+                    let kind_badge = match curve.kind {
                         CurveKind::Explicit {
                             is_implicit: true, ..
-                        } => format!("F{}(x, y) = 0", curve.id),
+                        } => "F(x,y)=0",
                         CurveKind::Explicit {
                             is_implicit: false, ..
-                        } => format!("y = f{}(x)", curve.id),
-                        CurveKind::Parametric { .. } => format!("C{}(t)", curve.id),
+                        } => "y=f(x)",
+                        CurveKind::Parametric { .. } => "C(t)",
                     };
-                    ui.label(RichText::new(title).small().weak());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut curve.name)
+                            .desired_width(150.0)
+                            .hint_text("Nombre..."),
+                    );
+                    ui.label(RichText::new(kind_badge).small().weak());
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("x").on_hover_text("Eliminar").clicked() {
@@ -154,21 +191,9 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
                                 expr_changed = true;
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("t ∈").small());
-                            if ui
-                                .add(egui::DragValue::new(t_min).speed(0.1).prefix("["))
-                                .changed()
-                            {
-                                curve.dirty = true;
-                            }
-                            if ui
-                                .add(egui::DragValue::new(t_max).speed(0.1).suffix("]"))
-                                .changed()
-                            {
-                                curve.dirty = true;
-                            }
-                        });
+                        if interval_row(ui, "t", t_min, t_max) {
+                            curve.dirty = true;
+                        }
                     }
                 }
 
@@ -261,16 +286,21 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 5.0, color);
 
-                    let title = match surface.kind {
+                    let kind_badge = match surface.kind {
                         SurfaceKind::Explicit {
                             is_implicit: true, ..
-                        } => format!("F{}(x, y, z) = 0", surface.id),
+                        } => "F(x,y,z)=0",
                         SurfaceKind::Explicit {
                             is_implicit: false, ..
-                        } => format!("z = S{}(x, y)", surface.id),
-                        SurfaceKind::Parametric { .. } => format!("r{}(u, v)", surface.id),
+                        } => "z=f(x,y)",
+                        SurfaceKind::Parametric { .. } => "r(u,v)",
                     };
-                    ui.label(RichText::new(title).small().weak());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut surface.name)
+                            .desired_width(165.0)
+                            .hint_text("Nombre..."),
+                    );
+                    ui.label(RichText::new(kind_badge).small().weak());
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("x").on_hover_text("Eliminar").clicked() {
@@ -304,32 +334,16 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                         {
                             expr_changed = true;
                         }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("x:").small());
-                            if ui.add(egui::DragValue::new(x_min).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            if ui.add(egui::DragValue::new(x_max).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            ui.label(RichText::new("y:").small());
-                            if ui.add(egui::DragValue::new(y_min).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            if ui.add(egui::DragValue::new(y_max).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                        });
+                        if interval_row(ui, "x", x_min, x_max) {
+                            surface.dirty = true;
+                        }
+                        if interval_row(ui, "y", y_min, y_max) {
+                            surface.dirty = true;
+                        }
                         if *is_implicit {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("z:").small());
-                                if ui.add(egui::DragValue::new(z_min).speed(0.1)).changed() {
-                                    surface.dirty = true;
-                                }
-                                if ui.add(egui::DragValue::new(z_max).speed(0.1)).changed() {
-                                    surface.dirty = true;
-                                }
-                            });
+                            if interval_row(ui, "z", z_min, z_max) {
+                                surface.dirty = true;
+                            }
                             let mut r = (*resolution).clamp(12, 44);
                             if ui.add(egui::Slider::new(&mut r, 12..=44).text("Vóxeles")).changed() {
                                 *resolution = r;
@@ -368,22 +382,12 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                             });
                         }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("u:").small());
-                            if ui.add(egui::DragValue::new(u_min).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            if ui.add(egui::DragValue::new(u_max).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            ui.label(RichText::new("v:").small());
-                            if ui.add(egui::DragValue::new(v_min).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                            if ui.add(egui::DragValue::new(v_max).speed(0.1)).changed() {
-                                surface.dirty = true;
-                            }
-                        });
+                        if interval_row(ui, "u", u_min, u_max) {
+                            surface.dirty = true;
+                        }
+                        if interval_row(ui, "v", v_min, v_max) {
+                            surface.dirty = true;
+                        }
                         if ui
                             .add(egui::Slider::new(resolution, 16..=100).text("Malla"))
                             .changed()
@@ -576,22 +580,9 @@ fn show_integral_section(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 });
 
-            ui.horizontal(|ui| {
-                ui.label("a:");
-                if ui
-                    .add(egui::DragValue::new(&mut state.integral.a).speed(0.05))
-                    .changed()
-                {
-                    dirty = true;
-                }
-                ui.label("b:");
-                if ui
-                    .add(egui::DragValue::new(&mut state.integral.b).speed(0.05))
-                    .changed()
-                {
-                    dirty = true;
-                }
-            });
+            if interval_row(ui, "x", &mut state.integral.a, &mut state.integral.b) {
+                dirty = true;
+            }
 
             ui.horizontal(|ui| {
                 ui.label("Método:");

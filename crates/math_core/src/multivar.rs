@@ -403,6 +403,335 @@ pub fn sample_slice_curve_3d(
     segs
 }
 
+/// Genera un bloque 3D cerrado (tapa superior, tapa inferior y 4 paredes laterales)
+/// para el volumen entre `z_low(x, y)` y `z_high(x, y)` sobre una rejilla `(nx × ny)`.
+fn build_block_from_height_grid(
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    nx: usize,
+    ny: usize,
+    z_lo: &[Option<f32>],
+    z_hi: &[Option<f32>],
+) -> SurfaceMesh {
+    let mut mesh = SurfaceMesh::default();
+    if nx < 2 || ny < 2 {
+        return mesh;
+    }
+
+    let dx = (x_max - x_min) / ((nx - 1) as f64);
+    let dy = (y_max - y_min) / ((ny - 1) as f64);
+    let idx = |ix: usize, iy: usize| iy * nx + ix;
+
+    let mut add_quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
+        let n = normalize3(cross3(sub3(p1, p0), sub3(p2, p0)));
+        let base = mesh.vertices.len() as u32;
+        for p in [p0, p1, p2, p3] {
+            mesh.vertices.push(Vertex3D {
+                pos: p,
+                normal: n,
+                scalar: 0.0,
+            });
+        }
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+
+    // 1. Tapas superior e inferior para cada celda válida
+    for iy in 0..(ny - 1) {
+        let y0 = (y_min + (iy as f64) * dy) as f32;
+        let y1 = (y_min + ((iy + 1) as f64) * dy) as f32;
+        for ix in 0..(nx - 1) {
+            let x0 = (x_min + (ix as f64) * dx) as f32;
+            let x1 = (x_min + ((ix + 1) as f64) * dx) as f32;
+
+            let c00 = idx(ix, iy);
+            let c10 = idx(ix + 1, iy);
+            let c11 = idx(ix + 1, iy + 1);
+            let c01 = idx(ix, iy + 1);
+
+            if let (Some(h00), Some(h10), Some(h11), Some(h01)) =
+                (z_hi[c00], z_hi[c10], z_hi[c11], z_hi[c01])
+            {
+                if let (Some(l00), Some(l10), Some(l11), Some(l01)) =
+                    (z_lo[c00], z_lo[c10], z_lo[c11], z_lo[c01])
+                {
+                    // Tapa superior
+                    add_quad([x0, y0, h00], [x1, y0, h10], [x1, y1, h11], [x0, y1, h01]);
+                    // Tapa inferior (orientada hacia abajo)
+                    add_quad([x0, y0, l00], [x0, y1, l01], [x1, y1, l11], [x1, y0, l10]);
+
+                    // Paredes en los bordes de la región válida (incluyendo contorno exterior)
+                    let cell_valid = |cx: isize, cy: isize| -> bool {
+                        if cx < 0 || cy < 0 || cx >= (nx - 1) as isize || cy >= (ny - 1) as isize {
+                            return false;
+                        }
+                        let ux = cx as usize;
+                        let uy = cy as usize;
+                        z_hi[idx(ux, uy)].is_some()
+                            && z_hi[idx(ux + 1, uy)].is_some()
+                            && z_hi[idx(ux + 1, uy + 1)].is_some()
+                            && z_hi[idx(ux, uy + 1)].is_some()
+                            && z_lo[idx(ux, uy)].is_some()
+                            && z_lo[idx(ux + 1, uy)].is_some()
+                            && z_lo[idx(ux + 1, uy + 1)].is_some()
+                            && z_lo[idx(ux, uy + 1)].is_some()
+                    };
+
+                    if !cell_valid(ix as isize, iy as isize - 1) {
+                        add_quad([x0, y0, l00], [x1, y0, l10], [x1, y0, h10], [x0, y0, h00]);
+                    }
+                    if !cell_valid(ix as isize + 1, iy as isize) {
+                        add_quad([x1, y0, l10], [x1, y1, l11], [x1, y1, h11], [x1, y0, h10]);
+                    }
+                    if !cell_valid(ix as isize, iy as isize + 1) {
+                        add_quad([x1, y1, l11], [x0, y1, l01], [x0, y1, h01], [x1, y1, h11]);
+                    }
+                    if !cell_valid(ix as isize - 1, iy as isize) {
+                        add_quad([x0, y1, l01], [x0, y0, l00], [x0, y0, h00], [x0, y1, h01]);
+                    }
+                }
+            }
+        }
+    }
+
+    mesh
+}
+
+/// Genera un bloque 3D sólido cerrado bajo `f1` (hasta `z = 0`) o entre `f1` y `f2`
+/// sobre `[x_min, x_max] × [y_min, y_max]`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_volume_block_explicit(
+    f1: &CompiledExpr,
+    f2_opt: Option<(&CompiledExpr, &[f64])>,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    res: usize,
+    p1: &[f64],
+) -> SurfaceMesh {
+    let n = res.clamp(8, 48);
+    let dx = (x_max - x_min) / ((n - 1) as f64);
+    let dy = (y_max - y_min) / ((n - 1) as f64);
+    let mut z_lo = vec![None; n * n];
+    let mut z_hi = vec![None; n * n];
+
+    for iy in 0..n {
+        let y = y_min + (iy as f64) * dy;
+        for ix in 0..n {
+            let x = x_min + (ix as f64) * dx;
+            let z1 = f1.eval(&EvalEnv::xy(x, y).with_params(p1));
+            let z2 = if let Some((f2, p2)) = f2_opt {
+                f2.eval(&EvalEnv::xy(x, y).with_params(p2))
+            } else {
+                0.0
+            };
+            if z1.is_finite() && z2.is_finite() {
+                let lo = z1.min(z2) as f32;
+                let hi = z1.max(z2) as f32;
+                z_lo[iy * n + ix] = Some(lo);
+                z_hi[iy * n + ix] = Some(hi);
+            }
+        }
+    }
+
+    build_block_from_height_grid(x_min, x_max, y_min, y_max, n, n, &z_lo, &z_hi)
+}
+
+/// Proyecta cualquier malla 3D (explícita, implícita o paramétrica) sobre una rejilla XY
+/// obteniendo `(z_min_grid, z_max_grid)` en cada punto cubierto.
+fn rasterize_mesh_z_bounds(
+    mesh: &SurfaceMesh,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    n: usize,
+) -> (Vec<Option<f32>>, Vec<Option<f32>>) {
+    let mut z_lo: Vec<Option<f32>> = vec![None; n * n];
+    let mut z_hi: Vec<Option<f32>> = vec![None; n * n];
+    if mesh.indices.is_empty() || x_max <= x_min || y_max <= y_min || n < 2 {
+        return (z_lo, z_hi);
+    }
+
+    let dx = (x_max - x_min) / ((n - 1) as f64);
+    let dy = (y_max - y_min) / ((n - 1) as f64);
+
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = mesh.vertices[tri[0] as usize].pos;
+        let b = mesh.vertices[tri[1] as usize].pos;
+        let c = mesh.vertices[tri[2] as usize].pos;
+
+        let tmin_x = a[0].min(b[0]).min(c[0]) as f64;
+        let tmax_x = a[0].max(b[0]).max(c[0]) as f64;
+        let tmin_y = a[1].min(b[1]).min(c[1]) as f64;
+        let tmax_y = a[1].max(b[1]).max(c[1]) as f64;
+
+        if tmax_x < x_min || tmin_x > x_max || tmax_y < y_min || tmin_y > y_max {
+            continue;
+        }
+
+        let ix0 = (((tmin_x - x_min) / dx).floor() as isize).clamp(0, (n - 1) as isize) as usize;
+        let ix1 = (((tmax_x - x_min) / dx).ceil() as isize).clamp(0, (n - 1) as isize) as usize;
+        let iy0 = (((tmin_y - y_min) / dy).floor() as isize).clamp(0, (n - 1) as isize) as usize;
+        let iy1 = (((tmax_y - y_min) / dy).ceil() as isize).clamp(0, (n - 1) as isize) as usize;
+
+        let denom = ((b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])) as f64;
+        if denom.abs() < 1e-10 {
+            continue;
+        }
+
+        for iy in iy0..=iy1 {
+            let py = y_min + (iy as f64) * dy;
+            for ix in ix0..=ix1 {
+                let px = x_min + (ix as f64) * dx;
+                let w0 = (((b[1] - c[1]) as f64) * (px - c[0] as f64)
+                    + ((c[0] - b[0]) as f64) * (py - c[1] as f64))
+                    / denom;
+                let w1 = (((c[1] - a[1]) as f64) * (px - c[0] as f64)
+                    + ((a[0] - c[0]) as f64) * (py - c[1] as f64))
+                    / denom;
+                let w2 = 1.0 - w0 - w1;
+
+                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                    let z = (w0 * a[2] as f64 + w1 * b[2] as f64 + w2 * c[2] as f64) as f32;
+                    let slot = iy * n + ix;
+                    z_lo[slot] = Some(z_lo[slot].map_or(z, |cur| cur.min(z)));
+                    z_hi[slot] = Some(z_hi[slot].map_or(z, |cur| cur.max(z)));
+                }
+            }
+        }
+    }
+
+    (z_lo, z_hi)
+}
+
+/// Calcula `(volumen_con_signo, volumen_absoluto, malla_bloque)` para CUALQUIER superficie 3D
+/// (explícita, implícita o paramétrica) o entre CUALQUIER par de superficies `m1` y `m2`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_mesh_volume_and_block(
+    m1: &SurfaceMesh,
+    m2_opt: Option<&SurfaceMesh>,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    res: usize,
+) -> (f64, f64, SurfaceMesh) {
+    let n = res.clamp(12, 48);
+    let (lo1, hi1) = rasterize_mesh_z_bounds(m1, x_min, x_max, y_min, y_max, n);
+    let mut z_lo = vec![None; n * n];
+    let mut z_hi = vec![None; n * n];
+
+    let dx = (x_max - x_min) / ((n - 1) as f64);
+    let dy = (y_max - y_min) / ((n - 1) as f64);
+    let cell_area = dx * dy;
+
+    let mut signed_sum = 0.0_f64;
+    let mut abs_sum = 0.0_f64;
+
+    if let Some(m2) = m2_opt {
+        let (lo2, hi2) = rasterize_mesh_z_bounds(m2, x_min, x_max, y_min, y_max, n);
+        for i in 0..(n * n) {
+            if let (Some(h1), Some(h2)) = (hi1[i], hi2[i]) {
+                let z1 = if let Some(l1) = lo1[i] {
+                    if (h1 - l1).abs() > 1e-3 { 0.5 * (h1 + l1) } else { h1 }
+                } else {
+                    h1
+                };
+                let z2 = if let Some(l2) = lo2[i] {
+                    if (h2 - l2).abs() > 1e-3 { 0.5 * (h2 + l2) } else { h2 }
+                } else {
+                    h2
+                };
+                // Si ambas tienen rango vertical (e.g. dos hojas), usar las cotas exteriores/interiores
+                let (a, b) = if (h1 - lo1[i].unwrap_or(h1)).abs() > 1e-2
+                    || (h2 - lo2[i].unwrap_or(h2)).abs() > 1e-2
+                {
+                    (h1, h2)
+                } else {
+                    (z1, z2)
+                };
+                z_lo[i] = Some(a.min(b));
+                z_hi[i] = Some(a.max(b));
+            }
+        }
+        // Integrar por regla del trapecio 2D sobre celdas válidas
+        for iy in 0..(n - 1) {
+            for ix in 0..(n - 1) {
+                let ids = [iy * n + ix, iy * n + ix + 1, (iy + 1) * n + ix, (iy + 1) * n + ix + 1];
+                if ids.iter().all(|&k| hi1[k].is_some() && hi2[k].is_some()) {
+                    let avg_signed: f64 = ids
+                        .iter()
+                        .map(|&k| (hi1[k].unwrap() - hi2[k].unwrap()) as f64)
+                        .sum::<f64>()
+                        * 0.25;
+                    let avg_abs: f64 = ids
+                        .iter()
+                        .map(|&k| (hi1[k].unwrap() - hi2[k].unwrap()).abs() as f64)
+                        .sum::<f64>()
+                        * 0.25;
+                    signed_sum += avg_signed * cell_area;
+                    abs_sum += avg_abs * cell_area;
+                }
+            }
+        }
+    } else {
+        // Una sola superficie: si es cerrada/multicapa (como esfera, toro, cono), usar [lo1, hi1];
+        // si es una sola hoja, usar [0, hi1].
+        let is_multisheet = (0..(n * n))
+            .filter_map(|i| Some((hi1[i]? - lo1[i]?).abs()))
+            .any(|d| d > 0.05);
+
+        for i in 0..(n * n) {
+            if let (Some(l), Some(h)) = (lo1[i], hi1[i]) {
+                if is_multisheet {
+                    z_lo[i] = Some(l);
+                    z_hi[i] = Some(h);
+                } else {
+                    z_lo[i] = Some(h.min(0.0));
+                    z_hi[i] = Some(h.max(0.0));
+                }
+            }
+        }
+
+        for iy in 0..(n - 1) {
+            for ix in 0..(n - 1) {
+                let ids = [iy * n + ix, iy * n + ix + 1, (iy + 1) * n + ix, (iy + 1) * n + ix + 1];
+                if ids.iter().all(|&k| z_lo[k].is_some() && z_hi[k].is_some()) {
+                    if is_multisheet {
+                        let avg_h: f64 = ids
+                            .iter()
+                            .map(|&k| (z_hi[k].unwrap() - z_lo[k].unwrap()) as f64)
+                            .sum::<f64>()
+                            * 0.25;
+                        signed_sum += avg_h * cell_area;
+                        abs_sum += avg_h * cell_area;
+                    } else {
+                        let avg_signed: f64 = ids
+                            .iter()
+                            .map(|&k| hi1[k].unwrap() as f64)
+                            .sum::<f64>()
+                            * 0.25;
+                        let avg_abs: f64 = ids
+                            .iter()
+                            .map(|&k| hi1[k].unwrap().abs() as f64)
+                            .sum::<f64>()
+                            * 0.25;
+                        signed_sum += avg_signed * cell_area;
+                        abs_sum += avg_abs * cell_area;
+                    }
+                }
+            }
+        }
+    }
+
+    let block = build_block_from_height_grid(x_min, x_max, y_min, y_max, n, n, &z_lo, &z_hi);
+    (signed_sum, abs_sum, block)
+}
+
 /// Genera las 4 paredes laterales translúcidas que delimitan el volumen bajo `f1` (hasta `z = 0`)
 /// o entre `f1` y `f2` sobre `[x_min, x_max] × [y_min, y_max]`.
 #[allow(clippy::too_many_arguments)]
@@ -484,6 +813,21 @@ mod tests {
         assert!(
             (len - expected).abs() < 0.35,
             "longitud esperada ~{expected}, obtenida {len}"
+        );
+    }
+
+    #[test]
+    fn computes_volume_and_solid_block_for_implicit_sphere() {
+        // Esfera unidad x^2 + y^2 + z^2 = 1 => volumen = 4/3 * pi ≈ 4.1888
+        let sphere = compile_equation("x^2 + y^2 + z^2 = 1").unwrap();
+        let m = sample_implicit_3d(&sphere, -1.2, 1.2, -1.2, 1.2, -1.2, 1.2, 24, &[]);
+        let (signed, abs_v, block) =
+            compute_mesh_volume_and_block(&m, None, -1.2, 1.2, -1.2, 1.2, 32);
+        let expected = 4.0 * std::f64::consts::PI / 3.0;
+        assert!(!block.indices.is_empty());
+        assert!(
+            (abs_v - expected).abs() < 0.35,
+            "volumen de esfera esperado ~{expected}, obtenido {abs_v} (signed={signed})"
         );
     }
 }

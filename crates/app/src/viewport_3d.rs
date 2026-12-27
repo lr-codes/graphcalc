@@ -57,10 +57,14 @@ pub fn show_viewport_3d(
             state.update_caches_3d();
             if state.gpu_surfaces_dirty {
                 if let (Some(scene_arc), Some(gl)) = (scene, gl_context) {
-                    let isolate =
+                    let isolate_inter =
                         state.lab3d.intersection.enabled && state.lab3d.intersection.isolate_curve;
-                    let ghost =
-                        state.lab3d.intersection.enabled && state.lab3d.intersection.ghost_surfaces;
+                    let isolate_vol =
+                        state.lab3d.volume.enabled && state.lab3d.volume.isolate_block;
+                    let isolate = isolate_inter || isolate_vol;
+                    let ghost = (state.lab3d.intersection.enabled
+                        && state.lab3d.intersection.ghost_surfaces)
+                        || (state.lab3d.volume.enabled && state.lab3d.volume.show_block);
 
                     let mut uploads: Vec<SurfaceUpload<'_>> = Vec::new();
                     if !isolate {

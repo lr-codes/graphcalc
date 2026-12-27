@@ -47,6 +47,7 @@ pub enum CurveKind {
 /// Curva registrada en la escena 2D con caché de geometría muestreada.
 pub struct CurveEntry {
     pub id: usize,
+    pub name: String,
     pub visible: bool,
     pub color: [u8; 3],
     pub kind: CurveKind,
@@ -82,6 +83,7 @@ impl CurveEntry {
         let (is_implicit, compiled) = compile_curve_2d(&text);
         Self {
             id,
+            name: format!("Curva {id}"),
             visible: true,
             color,
             kind: CurveKind::Explicit {
@@ -110,6 +112,7 @@ impl CurveEntry {
         let compiled_y = compile(&yt).map_err(|e| e.to_string());
         Self {
             id,
+            name: format!("Paramétrica {id}"),
             visible: true,
             color,
             kind: CurveKind::Parametric {
@@ -153,6 +156,9 @@ impl CurveEntry {
     }
 
     pub fn label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.clone();
+        }
         match &self.kind {
             CurveKind::Explicit {
                 expr_text,
@@ -235,6 +241,7 @@ fn compile_surface_3d(text: &str) -> (bool, Result<CompiledExpr, String>) {
 /// Superficie 3D registrada con caché de malla y flag de recálculo.
 pub struct SurfaceEntry {
     pub id: usize,
+    pub name: String,
     pub visible: bool,
     pub color: [u8; 3],
     pub alpha: f32,
@@ -249,6 +256,7 @@ impl SurfaceEntry {
         let (is_implicit, compiled) = compile_surface_3d(&text);
         Self {
             id,
+            name: format!("Superficie {id}"),
             visible: true,
             color,
             alpha: 1.0,
@@ -289,6 +297,7 @@ impl SurfaceEntry {
         let compiled_z = compile(&zt).map_err(|e| e.to_string());
         Self {
             id,
+            name: format!("Paramétrica {id}"),
             visible: true,
             color,
             alpha: 1.0,
@@ -461,6 +470,9 @@ impl Default for AppState {
 
         // Curvas 2D iniciales
         state.add_explicit_curve("a * sin(x) + 0.15 * x^2");
+        if let Some(c) = state.curves.last_mut() {
+            c.name = "Onda seno".to_string();
+        }
         let mut parametric_2d = CurveEntry::new_parametric(
             state.next_id,
             "2 * cos(t)",
@@ -469,12 +481,16 @@ impl Default for AppState {
             std::f64::consts::TAU,
             PALETTE[1],
         );
+        parametric_2d.name = "Círculo".to_string();
         parametric_2d.visible = false;
         state.next_id += 1;
         state.curves.push(parametric_2d);
 
         // Superficies 3D iniciales
         state.add_explicit_surface("2 * sin(sqrt(x^2 + y^2) * a) / (1 + 0.15 * (x^2 + y^2))");
+        if let Some(s) = state.surfaces.last_mut() {
+            s.name = "Onda radial".to_string();
+        }
         let mut torus = SurfaceEntry::new_parametric(
             state.next_id,
             "(2.2 + 0.75 * cos(v)) * cos(u)",
@@ -486,6 +502,7 @@ impl Default for AppState {
             std::f64::consts::TAU,
             PALETTE[1],
         );
+        torus.name = "Toro".to_string();
         torus.visible = false;
         state.next_id += 1;
         state.surfaces.push(torus);
@@ -832,11 +849,25 @@ impl AppState {
         } else {
             None
         };
+        let vol_needed = if self.lab3d.volume.enabled {
+            Some((
+                self.lab3d.volume.surface_a,
+                if self.lab3d.volume.between_two {
+                    Some(self.lab3d.volume.surface_b)
+                } else {
+                    None
+                },
+            ))
+        } else {
+            None
+        };
 
         let mut any_rebuilt = false;
         for (idx, surface) in self.surfaces.iter_mut().enumerate() {
             let needed_for_inter = inter_needed.is_some_and(|(a, b)| idx == a || idx == b);
-            if (!surface.visible && !needed_for_inter) || !surface.dirty {
+            let needed_for_vol =
+                vol_needed.is_some_and(|(a, b_opt)| idx == a || b_opt == Some(idx));
+            if (!surface.visible && !needed_for_inter && !needed_for_vol) || !surface.dirty {
                 continue;
             }
             match &surface.kind {

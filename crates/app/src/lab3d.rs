@@ -5,12 +5,14 @@
 //! - Volumen e integral doble bajo una superficie o entre dos superficies
 
 use crate::state::{AppState, ParamSlider, SurfaceEntry, SurfaceKind};
+use crate::ui_panel::interval_row;
 use eframe::egui::{self, Color32, RichText};
 use math_core::{
     build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_mesh,
-    build_volume_walls_mesh, compile, curve_3d_arc_length, line_integral_over_segments,
-    sample_intersection_meshes, sample_slice_curve_3d, volume_between_surfaces,
-    volume_under_surface, CompiledExpr, SurfaceMesh,
+    build_volume_block_explicit, build_volume_walls_mesh, compile, compute_mesh_volume_and_block,
+    curve_3d_arc_length, line_integral_over_segments, sample_intersection_meshes,
+    sample_slice_curve_3d, volume_between_surfaces, volume_under_surface, CompiledExpr,
+    SurfaceMesh,
 };
 use renderer::{push_arrow_3d, OverlayLine};
 
@@ -114,6 +116,10 @@ pub struct VolumeConfig {
     pub x_max: f64,
     pub y_min: f64,
     pub y_max: f64,
+    /// Renderizar el volumen como bloque 3D sólido/translúcido completo (tapas + paredes).
+    pub show_block: bool,
+    pub block_alpha: f32,
+    pub isolate_block: bool,
     pub show_walls: bool,
     pub signed_value: f64,
     pub abs_value: f64,
@@ -130,7 +136,10 @@ impl Default for VolumeConfig {
             x_max: 2.0,
             y_min: -2.0,
             y_max: 2.0,
-            show_walls: true,
+            show_block: true,
+            block_alpha: 0.72,
+            isolate_block: false,
+            show_walls: false,
             signed_value: f64::NAN,
             abs_value: f64::NAN,
         }
@@ -368,46 +377,78 @@ impl Lab3DState {
             self.intersection.line_integral = 0.0;
         }
 
-        // 4. Volumen bajo una superficie o entre dos superficies
-        if self.volume.enabled {
-            if let Some((f1, _, _, _, _)) = surfaces
-                .get(self.volume.surface_a)
-                .and_then(explicit_surface_info)
-            {
-                let p1 = resolve_params(f1, sliders);
-                if self.volume.between_two {
-                    if let Some((f2, _, _, _, _)) = surfaces
-                        .get(self.volume.surface_b)
-                        .and_then(explicit_surface_info)
-                    {
-                        let p2 = resolve_params(f2, sliders);
-                        let (signed, abs_v) = volume_between_surfaces(
+        // 4. Volumen bajo/interior de una superficie o entre dos superficies (funciona con TODAS las superficies)
+        if self.volume.enabled && self.volume.surface_a < surfaces.len() {
+            let s1 = &surfaces[self.volume.surface_a];
+            let exp1 = explicit_surface_info(s1);
+
+            if self.volume.between_two && self.volume.surface_b < surfaces.len() {
+                let s2 = &surfaces[self.volume.surface_b];
+                let exp2 = explicit_surface_info(s2);
+
+                if let (Some((f1, _, _, _, _)), Some((f2, _, _, _, _))) = (exp1, exp2) {
+                    let p1 = resolve_params(f1, sliders);
+                    let p2 = resolve_params(f2, sliders);
+                    let (signed, abs_v) = volume_between_surfaces(
+                        f1,
+                        f2,
+                        self.volume.x_min,
+                        self.volume.x_max,
+                        self.volume.y_min,
+                        self.volume.y_max,
+                        &p1,
+                        &p2,
+                    );
+                    self.volume.signed_value = signed;
+                    self.volume.abs_value = abs_v;
+                    if self.volume.show_block {
+                        let block = build_volume_block_explicit(
                             f1,
-                            f2,
+                            Some((f2, &p2)),
                             self.volume.x_min,
                             self.volume.x_max,
                             self.volume.y_min,
                             self.volume.y_max,
+                            36,
                             &p1,
-                            &p2,
                         );
-                        self.volume.signed_value = signed;
-                        self.volume.abs_value = abs_v;
-                        if self.volume.show_walls {
-                            let walls = build_volume_walls_mesh(
-                                f1,
-                                Some((f2, &p2)),
-                                self.volume.x_min,
-                                self.volume.x_max,
-                                self.volume.y_min,
-                                self.volume.y_max,
-                                36,
-                                &p1,
-                            );
-                            self.overlay_meshes.push((walls, [0.45, 0.85, 0.55], 0.35));
-                        }
+                        self.overlay_meshes
+                            .push((block, [0.35, 0.85, 0.58], self.volume.block_alpha));
+                    } else if self.volume.show_walls {
+                        let walls = build_volume_walls_mesh(
+                            f1,
+                            Some((f2, &p2)),
+                            self.volume.x_min,
+                            self.volume.x_max,
+                            self.volume.y_min,
+                            self.volume.y_max,
+                            36,
+                            &p1,
+                        );
+                        self.overlay_meshes.push((walls, [0.45, 0.85, 0.55], 0.35));
                     }
                 } else {
+                    // Al menos una superficie es implícita o paramétrica: usar rasterización de mallas
+                    let (signed, abs_v, block) = compute_mesh_volume_and_block(
+                        &s1.cached_mesh,
+                        Some(&s2.cached_mesh),
+                        self.volume.x_min,
+                        self.volume.x_max,
+                        self.volume.y_min,
+                        self.volume.y_max,
+                        36,
+                    );
+                    self.volume.signed_value = signed;
+                    self.volume.abs_value = abs_v;
+                    if (self.volume.show_block || self.volume.show_walls) && !block.indices.is_empty()
+                    {
+                        self.overlay_meshes
+                            .push((block, [0.35, 0.85, 0.58], self.volume.block_alpha));
+                    }
+                }
+            } else if !self.volume.between_two {
+                if let Some((f1, _, _, _, _)) = exp1 {
+                    let p1 = resolve_params(f1, sliders);
                     let (signed, abs_v) = volume_under_surface(
                         f1,
                         self.volume.x_min,
@@ -418,7 +459,20 @@ impl Lab3DState {
                     );
                     self.volume.signed_value = signed;
                     self.volume.abs_value = abs_v;
-                    if self.volume.show_walls {
+                    if self.volume.show_block {
+                        let block = build_volume_block_explicit(
+                            f1,
+                            None,
+                            self.volume.x_min,
+                            self.volume.x_max,
+                            self.volume.y_min,
+                            self.volume.y_max,
+                            36,
+                            &p1,
+                        );
+                        self.overlay_meshes
+                            .push((block, [0.28, 0.78, 0.96], self.volume.block_alpha));
+                    } else if self.volume.show_walls {
                         let walls = build_volume_walls_mesh(
                             f1,
                             None,
@@ -431,6 +485,24 @@ impl Lab3DState {
                         );
                         self.overlay_meshes.push((walls, [0.35, 0.78, 0.98], 0.32));
                     }
+                } else {
+                    // Superficie implícita o paramétrica (esfera, toro, cono, etc.)
+                    let (signed, abs_v, block) = compute_mesh_volume_and_block(
+                        &s1.cached_mesh,
+                        None,
+                        self.volume.x_min,
+                        self.volume.x_max,
+                        self.volume.y_min,
+                        self.volume.y_max,
+                        36,
+                    );
+                    self.volume.signed_value = signed;
+                    self.volume.abs_value = abs_v;
+                    if (self.volume.show_block || self.volume.show_walls) && !block.indices.is_empty()
+                    {
+                        self.overlay_meshes
+                            .push((block, [0.28, 0.78, 0.96], self.volume.block_alpha));
+                    }
                 }
             }
         }
@@ -440,6 +512,9 @@ impl Lab3DState {
 }
 
 fn surface_label(s: &SurfaceEntry) -> String {
+    if !s.name.trim().is_empty() {
+        return s.name.clone();
+    }
     match &s.kind {
         SurfaceKind::Explicit {
             expr_text,
@@ -802,7 +877,7 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.add_space(6.0);
 
-    // --- 4. Volumen e integral doble (bajo o entre superficies) ---
+    // --- 4. Volumen e integral doble (bajo/interior o entre CUALQUIER par de superficies) ---
     egui::CollapsingHeader::new(RichText::new("Volumen / Integral doble ∬").strong())
         .default_open(false)
         .show(ui, |ui| {
@@ -816,14 +891,14 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
             if !state.lab3d.volume.enabled {
                 return;
             }
-            if explicit_surfaces.is_empty() {
-                ui.label(RichText::new("Añade al menos una superficie z = f(x, y).").weak());
+            if all_surfaces.is_empty() {
+                ui.label(RichText::new("Añade al menos una superficie 3D.").weak());
                 return;
             }
 
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_value(&mut state.lab3d.volume.between_two, false, "Bajo S₁")
+                    .selectable_value(&mut state.lab3d.volume.between_two, false, "De S₁")
                     .changed()
                 {
                     lab_dirty = true;
@@ -838,25 +913,18 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             });
 
-            if !explicit_surfaces
-                .iter()
-                .any(|(i, _)| *i == state.lab3d.volume.surface_a)
-            {
-                state.lab3d.volume.surface_a = explicit_surfaces[0].0;
+            if state.lab3d.volume.surface_a >= all_surfaces.len() {
+                state.lab3d.volume.surface_a = 0;
                 lab_dirty = true;
             }
-            let lbl_a = explicit_surfaces
-                .iter()
-                .find(|(i, _)| *i == state.lab3d.volume.surface_a)
-                .map(|(_, l)| l.as_str())
-                .unwrap_or("");
+            let lbl_a = all_surfaces[state.lab3d.volume.surface_a].1.as_str();
             ui.horizontal(|ui| {
                 ui.label("S₁:");
                 egui::ComboBox::from_id_salt("vol_s1")
                     .selected_text(lbl_a)
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
-                        for (i, lbl) in &explicit_surfaces {
+                        for (i, lbl) in &all_surfaces {
                             if ui
                                 .selectable_value(&mut state.lab3d.volume.surface_a, *i, lbl)
                                 .changed()
@@ -869,30 +937,21 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
             });
 
             if state.lab3d.volume.between_two {
-                if explicit_surfaces.len() < 2 {
-                    ui.label(
-                        RichText::new("Añade una segunda superficie z = f(x, y).").weak(),
-                    );
+                if all_surfaces.len() < 2 {
+                    ui.label(RichText::new("Añade una segunda superficie 3D.").weak());
                 } else {
-                    if !explicit_surfaces
-                        .iter()
-                        .any(|(i, _)| *i == state.lab3d.volume.surface_b)
-                    {
-                        state.lab3d.volume.surface_b = explicit_surfaces[1].0;
+                    if state.lab3d.volume.surface_b >= all_surfaces.len() {
+                        state.lab3d.volume.surface_b = 1;
                         lab_dirty = true;
                     }
-                    let lbl_b = explicit_surfaces
-                        .iter()
-                        .find(|(i, _)| *i == state.lab3d.volume.surface_b)
-                        .map(|(_, l)| l.as_str())
-                        .unwrap_or("");
+                    let lbl_b = all_surfaces[state.lab3d.volume.surface_b].1.as_str();
                     ui.horizontal(|ui| {
                         ui.label("S₂:");
                         egui::ComboBox::from_id_salt("vol_s2")
                             .selected_text(lbl_b)
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
-                                for (i, lbl) in &explicit_surfaces {
+                                for (i, lbl) in &all_surfaces {
                                     if ui
                                         .selectable_value(
                                             &mut state.lab3d.volume.surface_b,
@@ -910,41 +969,54 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("x:").small());
-                if ui
-                    .add(egui::DragValue::new(&mut state.lab3d.volume.x_min).speed(0.1))
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
-                }
-                if ui
-                    .add(egui::DragValue::new(&mut state.lab3d.volume.x_max).speed(0.1))
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
-                }
-                ui.label(RichText::new("y:").small());
-                if ui
-                    .add(egui::DragValue::new(&mut state.lab3d.volume.y_min).speed(0.1))
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
-                }
-                if ui
-                    .add(egui::DragValue::new(&mut state.lab3d.volume.y_max).speed(0.1))
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
-                }
-            });
+            if interval_row(
+                ui,
+                "x",
+                &mut state.lab3d.volume.x_min,
+                &mut state.lab3d.volume.x_max,
+            ) {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if interval_row(
+                ui,
+                "y",
+                &mut state.lab3d.volume.y_min,
+                &mut state.lab3d.volume.y_max,
+            ) {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
 
             if ui
-                .checkbox(&mut state.lab3d.volume.show_walls, "Mostrar paredes del volumen")
+                .checkbox(&mut state.lab3d.volume.show_block, "Ver volumen como bloque 3D")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if state.lab3d.volume.show_block {
+                if ui
+                    .add(
+                        egui::Slider::new(&mut state.lab3d.volume.block_alpha, 0.2..=1.0)
+                            .text("Opacidad bloque"),
+                    )
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.lab3d.volume.isolate_block,
+                        "Ver solo bloque de volumen",
+                    )
+                    .changed()
+                {
+                    gpu_dirty = true;
+                }
+            } else if ui
+                .checkbox(&mut state.lab3d.volume.show_walls, "Mostrar solo bordes")
                 .changed()
             {
                 lab_dirty = true;
