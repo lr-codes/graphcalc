@@ -323,10 +323,13 @@ impl Scene3D {
                 gl.bind_vertex_array(None);
             }
 
-            // 3. Superficies semitransparentes al final con depth pre-pass por malla
-            //    para evitar artefactos de auto-solapamiento (bandas/caras invertidas)
-            let has_translucent = self.surfaces.iter().any(|m| m.alpha < 0.995);
-            if has_translucent {
+            // 3. Superficies semitransparentes ordenadas de mayor a menor opacidad
+            //    (e.g. bloque de volumen 0.72 antes que superficies fantasma 0.28)
+            //    con depth pre-pass por malla para evitar auto-solapamiento
+            let mut translucent: Vec<&GpuMesh> =
+                self.surfaces.iter().filter(|m| m.alpha < 0.995).collect();
+            if !translucent.is_empty() {
+                translucent.sort_by(|a, b| b.alpha.total_cmp(&a.alpha));
                 gl.use_program(Some(self.surface_program));
                 if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_view_proj") {
                     gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
@@ -335,23 +338,21 @@ impl Scene3D {
                     gl.uniform_3_f32(Some(&loc), eye.x, eye.y, eye.z);
                 }
 
-                for mesh in &self.surfaces {
-                    if mesh.alpha < 0.995 {
-                        // Paso A: escribir solo profundidad de la cara más cercana
-                        gl.color_mask(false, false, false, false);
-                        gl.depth_mask(true);
-                        gl.depth_func(glow::LESS);
-                        gl.disable(glow::BLEND);
-                        self.draw_surface_mesh(gl, mesh, color_mode);
+                for mesh in translucent {
+                    // Paso A: escribir solo profundidad de la cara más cercana
+                    gl.color_mask(false, false, false, false);
+                    gl.depth_mask(true);
+                    gl.depth_func(glow::LESS);
+                    gl.disable(glow::BLEND);
+                    self.draw_surface_mesh(gl, mesh, color_mode);
 
-                        // Paso B: sombrear únicamente los fragmentos más cercanos con alpha blending
-                        gl.color_mask(true, true, true, true);
-                        gl.depth_mask(false);
-                        gl.depth_func(glow::LEQUAL);
-                        gl.enable(glow::BLEND);
-                        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                        self.draw_surface_mesh(gl, mesh, color_mode);
-                    }
+                    // Paso B: sombrear únicamente los fragmentos más cercanos con alpha blending
+                    gl.color_mask(true, true, true, true);
+                    gl.depth_mask(false);
+                    gl.depth_func(glow::LEQUAL);
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    self.draw_surface_mesh(gl, mesh, color_mode);
                 }
             }
 

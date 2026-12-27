@@ -451,8 +451,9 @@ pub fn sample_slice_curve_3d(
     segs
 }
 
-/// Genera un bloque 3D cerrado (tapa superior, tapa inferior y 4 paredes laterales)
-/// para el volumen entre `z_low(x, y)` y `z_high(x, y)` sobre una rejilla `(nx × ny)`.
+/// Genera un bloque 3D cerrado (tapa superior, tapa inferior y paredes laterales)
+/// para el volumen entre `z_low(x, y)` y `z_high(x, y)` sobre una rejilla `(nx × ny)`,
+/// con normales suaves en tapas y ligero margen interior para evitar z-fighting con S1/S2.
 fn build_block_from_height_grid(
     x_min: f64,
     x_max: f64,
@@ -468,78 +469,145 @@ fn build_block_from_height_grid(
         return mesh;
     }
 
-    let dx = (x_max - x_min) / ((nx - 1) as f64);
-    let dy = (y_max - y_min) / ((ny - 1) as f64);
+    let dx = ((x_max - x_min) / ((nx - 1) as f64)) as f32;
+    let dy = ((y_max - y_min) / ((ny - 1) as f64)) as f32;
     let idx = |ix: usize, iy: usize| iy * nx + ix;
 
-    let mut add_quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
-        let n = normalize3(cross3(sub3(p1, p0), sub3(p2, p0)));
+    // Ligero encogimiento vertical interior para que el bloque nunca compita en z-buffer con S1/S2
+    let mut lo_in = vec![None; nx * ny];
+    let mut hi_in = vec![None; nx * ny];
+    for i in 0..(nx * ny) {
+        if let (Some(l), Some(h)) = (z_lo[i], z_hi[i]) {
+            let gap = h - l;
+            let inset = (gap * 0.02).min(0.008);
+            lo_in[i] = Some(l + inset);
+            hi_in[i] = Some(h - inset);
+        }
+    }
+
+    let smooth_normal = |grid: &[Option<f32>], ix: usize, iy: usize, flip: bool| -> [f32; 3] {
+        let c = grid[idx(ix, iy)].unwrap_or(0.0);
+        let xl = if ix > 0 { grid[idx(ix - 1, iy)].unwrap_or(c) } else { c };
+        let xr = if ix + 1 < nx { grid[idx(ix + 1, iy)].unwrap_or(c) } else { c };
+        let yd = if iy > 0 { grid[idx(ix, iy - 1)].unwrap_or(c) } else { c };
+        let yu = if iy + 1 < ny { grid[idx(ix, iy + 1)].unwrap_or(c) } else { c };
+        let sx = if ix > 0 && ix + 1 < nx { 2.0 * dx } else { dx };
+        let sy = if iy > 0 && iy + 1 < ny { 2.0 * dy } else { dy };
+        let gx = (xr - xl) / sx.max(1e-6);
+        let gy = (yu - yd) / sy.max(1e-6);
+        let n = normalize3([-gx, -gy, 1.0]);
+        if flip {
+            [-n[0], -n[1], -n[2]]
+        } else {
+            n
+        }
+    };
+
+    fn push_quad(mesh: &mut SurfaceMesh, pts: [[f32; 3]; 4], norms: [[f32; 3]; 4]) {
         let base = mesh.vertices.len() as u32;
-        for p in [p0, p1, p2, p3] {
+        for k in 0..4 {
             mesh.vertices.push(Vertex3D {
-                pos: p,
-                normal: n,
+                pos: pts[k],
+                normal: norms[k],
                 scalar: 0.0,
             });
         }
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    fn push_quad_flat(
+        mesh: &mut SurfaceMesh,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        p3: [f32; 3],
+    ) {
+        let n = normalize3(cross3(sub3(p1, p0), sub3(p2, p0)));
+        push_quad(mesh, [p0, p1, p2, p3], [n; 4]);
+    }
+
+    let cell_valid = |cx: isize, cy: isize| -> bool {
+        if cx < 0 || cy < 0 || cx >= (nx - 1) as isize || cy >= (ny - 1) as isize {
+            return false;
+        }
+        let ux = cx as usize;
+        let uy = cy as usize;
+        hi_in[idx(ux, uy)].is_some()
+            && hi_in[idx(ux + 1, uy)].is_some()
+            && hi_in[idx(ux + 1, uy + 1)].is_some()
+            && hi_in[idx(ux, uy + 1)].is_some()
+            && lo_in[idx(ux, uy)].is_some()
+            && lo_in[idx(ux + 1, uy)].is_some()
+            && lo_in[idx(ux + 1, uy + 1)].is_some()
+            && lo_in[idx(ux, uy + 1)].is_some()
     };
 
-    // 1. Tapas superior e inferior para cada celda válida
+    // 1. Tapas superior e inferior con normales suaves + paredes en el contorno
     for iy in 0..(ny - 1) {
-        let y0 = (y_min + (iy as f64) * dy) as f32;
-        let y1 = (y_min + ((iy + 1) as f64) * dy) as f32;
+        let y0 = (y_min as f32) + (iy as f32) * dy;
+        let y1 = (y_min as f32) + ((iy + 1) as f32) * dy;
         for ix in 0..(nx - 1) {
-            let x0 = (x_min + (ix as f64) * dx) as f32;
-            let x1 = (x_min + ((ix + 1) as f64) * dx) as f32;
+            if !cell_valid(ix as isize, iy as isize) {
+                continue;
+            }
+            let x0 = (x_min as f32) + (ix as f32) * dx;
+            let x1 = (x_min as f32) + ((ix + 1) as f32) * dx;
 
             let c00 = idx(ix, iy);
             let c10 = idx(ix + 1, iy);
             let c11 = idx(ix + 1, iy + 1);
             let c01 = idx(ix, iy + 1);
 
-            if let (Some(h00), Some(h10), Some(h11), Some(h01)) =
-                (z_hi[c00], z_hi[c10], z_hi[c11], z_hi[c01])
-            {
-                if let (Some(l00), Some(l10), Some(l11), Some(l01)) =
-                    (z_lo[c00], z_lo[c10], z_lo[c11], z_lo[c01])
-                {
-                    // Tapa superior
-                    add_quad([x0, y0, h00], [x1, y0, h10], [x1, y1, h11], [x0, y1, h01]);
-                    // Tapa inferior (orientada hacia abajo)
-                    add_quad([x0, y0, l00], [x0, y1, l01], [x1, y1, l11], [x1, y0, l10]);
+            let (h00, h10, h11, h01) = (
+                hi_in[c00].unwrap(),
+                hi_in[c10].unwrap(),
+                hi_in[c11].unwrap(),
+                hi_in[c01].unwrap(),
+            );
+            let (l00, l10, l11, l01) = (
+                lo_in[c00].unwrap(),
+                lo_in[c10].unwrap(),
+                lo_in[c11].unwrap(),
+                lo_in[c01].unwrap(),
+            );
 
-                    // Paredes en los bordes de la región válida (incluyendo contorno exterior)
-                    let cell_valid = |cx: isize, cy: isize| -> bool {
-                        if cx < 0 || cy < 0 || cx >= (nx - 1) as isize || cy >= (ny - 1) as isize {
-                            return false;
-                        }
-                        let ux = cx as usize;
-                        let uy = cy as usize;
-                        z_hi[idx(ux, uy)].is_some()
-                            && z_hi[idx(ux + 1, uy)].is_some()
-                            && z_hi[idx(ux + 1, uy + 1)].is_some()
-                            && z_hi[idx(ux, uy + 1)].is_some()
-                            && z_lo[idx(ux, uy)].is_some()
-                            && z_lo[idx(ux + 1, uy)].is_some()
-                            && z_lo[idx(ux + 1, uy + 1)].is_some()
-                            && z_lo[idx(ux, uy + 1)].is_some()
-                    };
+            // Tapa superior suave
+            push_quad(
+                &mut mesh,
+                [[x0, y0, h00], [x1, y0, h10], [x1, y1, h11], [x0, y1, h01]],
+                [
+                    smooth_normal(&hi_in, ix, iy, false),
+                    smooth_normal(&hi_in, ix + 1, iy, false),
+                    smooth_normal(&hi_in, ix + 1, iy + 1, false),
+                    smooth_normal(&hi_in, ix, iy + 1, false),
+                ],
+            );
 
-                    if !cell_valid(ix as isize, iy as isize - 1) {
-                        add_quad([x0, y0, l00], [x1, y0, l10], [x1, y0, h10], [x0, y0, h00]);
-                    }
-                    if !cell_valid(ix as isize + 1, iy as isize) {
-                        add_quad([x1, y0, l10], [x1, y1, l11], [x1, y1, h11], [x1, y0, h10]);
-                    }
-                    if !cell_valid(ix as isize, iy as isize + 1) {
-                        add_quad([x1, y1, l11], [x0, y1, l01], [x0, y1, h01], [x1, y1, h11]);
-                    }
-                    if !cell_valid(ix as isize - 1, iy as isize) {
-                        add_quad([x0, y1, l01], [x0, y0, l00], [x0, y0, h00], [x0, y1, h01]);
-                    }
-                }
+            // Tapa inferior suave (normal hacia abajo)
+            push_quad(
+                &mut mesh,
+                [[x0, y0, l00], [x0, y1, l01], [x1, y1, l11], [x1, y0, l10]],
+                [
+                    smooth_normal(&lo_in, ix, iy, true),
+                    smooth_normal(&lo_in, ix, iy + 1, true),
+                    smooth_normal(&lo_in, ix + 1, iy + 1, true),
+                    smooth_normal(&lo_in, ix + 1, iy, true),
+                ],
+            );
+
+            // Paredes laterales en bordes de la región
+            if !cell_valid(ix as isize, iy as isize - 1) {
+                push_quad_flat(&mut mesh, [x0, y0, l00], [x1, y0, l10], [x1, y0, h10], [x0, y0, h00]);
+            }
+            if !cell_valid(ix as isize + 1, iy as isize) {
+                push_quad_flat(&mut mesh, [x1, y0, l10], [x1, y1, l11], [x1, y1, h11], [x1, y0, h10]);
+            }
+            if !cell_valid(ix as isize, iy as isize + 1) {
+                push_quad_flat(&mut mesh, [x1, y1, l11], [x0, y1, l01], [x0, y1, h01], [x1, y1, h11]);
+            }
+            if !cell_valid(ix as isize - 1, iy as isize) {
+                push_quad_flat(&mut mesh, [x0, y1, l01], [x0, y0, l00], [x0, y0, h00], [x0, y1, h01]);
             }
         }
     }
