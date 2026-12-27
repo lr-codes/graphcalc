@@ -1,6 +1,6 @@
-//! Cámara 2D con pan, zoom centrado en el cursor y cálculo de rejilla adaptativa.
+//! Cámaras 2D (pan/zoom + rejilla adaptativa) y 3D orbital (perspectiva/ortográfica, eje Z arriba).
 
-use glam::DVec2;
+use glam::{DVec2, Mat4, Vec2, Vec3, Vec4};
 
 /// Cámara ortográfica 2D en doble precisión para soportar zoom profundo sin jitter.
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +135,131 @@ pub fn format_axis_label(value: f64, step: f64) -> String {
     }
 }
 
+/// Modo de proyección de la cámara 3D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectionMode {
+    Perspective,
+    Orthographic,
+}
+
+/// Cámara orbital 3D en convención matemática (plano XY horizontal, eje Z vertical).
+#[derive(Debug, Clone, Copy)]
+pub struct Camera3D {
+    pub target: Vec3,
+    /// Ángulo azimutal en radianes alrededor del eje Z.
+    pub yaw: f32,
+    /// Ángulo de elevación en radianes respecto al plano XY (`-1.52..=1.52`).
+    pub pitch: f32,
+    /// Distancia desde el objetivo.
+    pub distance: f32,
+    pub fov_y_rad: f32,
+    pub projection: ProjectionMode,
+}
+
+impl Default for Camera3D {
+    fn default() -> Self {
+        Self {
+            target: Vec3::ZERO,
+            yaw: 0.78,   // ~45°
+            pitch: 0.52, // ~30°
+            distance: 13.0,
+            fov_y_rad: 45.0_f32.to_radians(),
+            projection: ProjectionMode::Perspective,
+        }
+    }
+}
+
+impl Camera3D {
+    pub const MIN_DIST: f32 = 1.0;
+    pub const MAX_DIST: f32 = 120.0;
+
+    pub fn reset(&mut self) {
+        let proj = self.projection;
+        *self = Self::default();
+        self.projection = proj;
+    }
+
+    /// Posición del ojo en coordenadas del mundo (Z arriba).
+    #[inline]
+    pub fn eye_position(&self) -> Vec3 {
+        let cp = self.pitch.cos();
+        let offset = Vec3::new(
+            self.distance * cp * self.yaw.cos(),
+            self.distance * cp * self.yaw.sin(),
+            self.distance * self.pitch.sin(),
+        );
+        self.target + offset
+    }
+
+    #[inline]
+    pub fn view_matrix(&self) -> Mat4 {
+        Mat4::look_at_rh(self.eye_position(), self.target, Vec3::Z)
+    }
+
+    #[inline]
+    pub fn proj_matrix(&self, aspect: f32) -> Mat4 {
+        let aspect = aspect.max(0.1);
+        match self.projection {
+            ProjectionMode::Perspective => {
+                Mat4::perspective_rh_gl(self.fov_y_rad, aspect, 0.1, 400.0)
+            }
+            ProjectionMode::Orthographic => {
+                let half_h = self.distance * (self.fov_y_rad * 0.5).tan();
+                let half_w = half_h * aspect;
+                Mat4::orthographic_rh_gl(-half_w, half_w, -half_h, half_h, -200.0, 200.0)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn view_proj_matrix(&self, aspect: f32) -> Mat4 {
+        self.proj_matrix(aspect) * self.view_matrix()
+    }
+
+    /// Orbita la cámara a partir de un desplazamiento del puntero en píxeles.
+    pub fn orbit(&mut self, delta_px: Vec2) {
+        let sensitivity = 0.0075;
+        self.yaw -= delta_px.x * sensitivity;
+        self.pitch = (self.pitch + delta_px.y * sensitivity).clamp(-1.52, 1.52);
+    }
+
+    /// Desplaza el objetivo paralelamente al plano de la pantalla.
+    pub fn pan(&mut self, delta_px: Vec2, viewport_height: f32) {
+        let view_dir = (self.target - self.eye_position()).normalize_or_zero();
+        let right = view_dir.cross(Vec3::Z).normalize_or_zero();
+        let up = right.cross(view_dir).normalize_or_zero();
+
+        let world_per_px =
+            (2.0 * self.distance * (self.fov_y_rad * 0.5).tan()) / viewport_height.max(1.0);
+        self.target -= right * (delta_px.x * world_per_px);
+        self.target += up * (delta_px.y * world_per_px);
+    }
+
+    /// Zoom multiplicativo (`factor > 1` acerca la cámara).
+    pub fn zoom(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.distance = (self.distance / factor).clamp(Self::MIN_DIST, Self::MAX_DIST);
+        }
+    }
+
+    /// Proyecta un punto 3D del mundo a coordenadas locales de pantalla `[0..width, 0..height]`.
+    /// Devuelve `None` si queda detrás de la cámara.
+    pub fn project_to_screen(&self, world: Vec3, viewport_size: Vec2) -> Option<Vec2> {
+        let aspect = viewport_size.x / viewport_size.y.max(1.0);
+        let clip = self.view_proj_matrix(aspect) * Vec4::new(world.x, world.y, world.z, 1.0);
+        if clip.w <= 1e-5 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        if ndc.z < -1.0 || ndc.z > 1.0 {
+            return None;
+        }
+        let sx = (ndc.x * 0.5 + 0.5) * viewport_size.x;
+        let sy = (0.5 - ndc.y * 0.5) * viewport_size.y;
+        Some(Vec2::new(sx, sy))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +292,14 @@ mod tests {
         assert_eq!(format_axis_label(-1e-12, 0.5), "0");
         assert_eq!(format_axis_label(1.5, 0.5), "1.5");
         assert_eq!(format_axis_label(2.0, 1.0), "2");
+    }
+
+    #[test]
+    fn camera3d_projects_origin_to_viewport_center() {
+        let cam = Camera3D::default();
+        let vp = Vec2::new(800.0, 600.0);
+        let center = cam.project_to_screen(Vec3::ZERO, vp).unwrap();
+        assert!((center.x - 400.0).abs() < 1e-3);
+        assert!((center.y - 300.0).abs() < 1e-3);
     }
 }

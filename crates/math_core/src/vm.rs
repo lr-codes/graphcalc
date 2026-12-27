@@ -177,6 +177,34 @@ impl<'a> DualEnv<'a> {
         }
     }
 
+    /// Deriva parcialmente respecto a `u` en `(u, v)`.
+    #[inline]
+    pub const fn du_uv(u: f64, v: f64) -> Self {
+        Self {
+            x: Dual::constant(0.0),
+            y: Dual::constant(0.0),
+            z: Dual::constant(0.0),
+            t: Dual::constant(0.0),
+            u: Dual::variable(u),
+            v: Dual::constant(v),
+            params: &[],
+        }
+    }
+
+    /// Deriva parcialmente respecto a `v` en `(u, v)`.
+    #[inline]
+    pub const fn dv_uv(u: f64, v: f64) -> Self {
+        Self {
+            x: Dual::constant(0.0),
+            y: Dual::constant(0.0),
+            z: Dual::constant(0.0),
+            t: Dual::constant(0.0),
+            u: Dual::constant(u),
+            v: Dual::variable(v),
+            params: &[],
+        }
+    }
+
     #[inline]
     pub const fn with_params(mut self, params: &'a [f64]) -> Self {
         self.params = params;

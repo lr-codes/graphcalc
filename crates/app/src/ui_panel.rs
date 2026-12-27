@@ -1,36 +1,57 @@
-//! Panel lateral de expresiones, sliders dinámicos y controles didácticos de cálculo 2D.
+//! Panel lateral de expresiones 2D/3D, sliders dinámicos y controles didácticos.
 
-use crate::state::{AppState, CurveKind};
+use crate::state::{AppState, CurveKind, SurfaceKind, ViewMode};
 use eframe::egui::{self, Color32, RichText};
 use math_core::{DualEnv, EvalEnv, RiemannMethod};
+use renderer::{ColorMode3D, ProjectionMode};
 
 pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
     egui::SidePanel::left("expressions_panel")
-        .default_width(310.0)
-        .min_width(260.0)
+        .default_width(320.0)
+        .min_width(265.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading(RichText::new("GraphCalc 2D").strong());
+                ui.heading(RichText::new("GraphCalc").strong());
+                ui.add_space(6.0);
+                ui.selectable_value(&mut state.mode, ViewMode::Mode2D, "2D");
+                ui.selectable_value(&mut state.mode, ViewMode::Mode3D, "3D");
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Reset vista").clicked() {
-                        state.camera.reset();
+                    if ui.button("Reset").on_hover_text("Resetear cámara").clicked() {
+                        match state.mode {
+                            ViewMode::Mode2D => state.camera_2d.reset(),
+                            ViewMode::Mode3D => state.camera_3d.reset(),
+                        }
                     }
                 });
             });
             ui.separator();
 
             egui::ScrollArea::vertical().show(ui, |ui| {
-                show_curves_section(ui, state);
-                ui.add_space(8.0);
-                if !state.sliders.is_empty() {
-                    show_sliders_section(ui, state);
-                    ui.add_space(8.0);
+                match state.mode {
+                    ViewMode::Mode2D => {
+                        show_curves_section(ui, state);
+                        ui.add_space(8.0);
+                        if !state.sliders.is_empty() {
+                            show_sliders_section(ui, state);
+                            ui.add_space(8.0);
+                        }
+                        show_integral_section(ui, state);
+                        ui.add_space(8.0);
+                        show_tangent_section(ui, state);
+                    }
+                    ViewMode::Mode3D => {
+                        show_surfaces_section(ui, state);
+                        ui.add_space(8.0);
+                        if !state.sliders.is_empty() {
+                            show_sliders_section(ui, state);
+                            ui.add_space(8.0);
+                        }
+                        show_3d_render_options(ui, state);
+                    }
                 }
-                show_integral_section(ui, state);
-                ui.add_space(8.0);
-                show_tangent_section(ui, state);
                 ui.add_space(8.0);
                 show_view_options(ui, state);
             });
@@ -39,7 +60,7 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
 
 fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Expresiones").strong());
+        ui.label(RichText::new("Curvas 2D").strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("+ (x(t), y(t))").clicked() {
                 state.add_parametric_curve("2 * cos(t)", "2 * sin(t)");
@@ -192,6 +213,246 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Superficies 3D").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("+ r(u,v)").clicked() {
+                state.add_parametric_surface(
+                    "2 * sin(v) * cos(u)",
+                    "2 * sin(v) * sin(u)",
+                    "2 * cos(v)",
+                );
+            }
+            if ui.small_button("+ z=f(x,y)").clicked() {
+                state.add_explicit_surface("0.15 * (x^2 - y^2)");
+            }
+        });
+    });
+
+    let mut to_remove: Option<usize> = None;
+    let mut needs_slider_sync = false;
+    let mut gpu_dirty = false;
+
+    for (idx, surface) in state.surfaces.iter_mut().enumerate() {
+        let color = Color32::from_rgb(surface.color[0], surface.color[1], surface.color[2]);
+
+        egui::Frame::group(ui.style())
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut surface.visible, "").changed() {
+                        if surface.visible {
+                            surface.dirty = true;
+                        }
+                        gpu_dirty = true;
+                    }
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 5.0, color);
+
+                    let title = match surface.kind {
+                        SurfaceKind::Explicit { .. } => format!("z = S{}(x, y)", surface.id),
+                        SurfaceKind::Parametric { .. } => format!("r{}(u, v)", surface.id),
+                    };
+                    ui.label(RichText::new(title).small().weak());
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("✕").on_hover_text("Eliminar").clicked() {
+                            to_remove = Some(idx);
+                        }
+                    });
+                });
+
+                let mut expr_changed = false;
+                match &mut surface.kind {
+                    SurfaceKind::Explicit {
+                        expr_text,
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        resolution,
+                        ..
+                    } => {
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(expr_text)
+                                    .desired_width(f32::INFINITY)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("ej. sin(x) * cos(y)"),
+                            )
+                            .changed()
+                        {
+                            expr_changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("x:").small());
+                            if ui.add(egui::DragValue::new(x_min).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            if ui.add(egui::DragValue::new(x_max).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            ui.label(RichText::new("y:").small());
+                            if ui.add(egui::DragValue::new(y_min).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            if ui.add(egui::DragValue::new(y_max).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                        });
+                        if ui
+                            .add(egui::Slider::new(resolution, 16..=120).text("Malla"))
+                            .changed()
+                        {
+                            surface.dirty = true;
+                        }
+                    }
+                    SurfaceKind::Parametric {
+                        x_text,
+                        y_text,
+                        z_text,
+                        u_min,
+                        u_max,
+                        v_min,
+                        v_max,
+                        resolution,
+                        ..
+                    } => {
+                        for (lbl, txt) in [("x=", x_text), ("y=", y_text), ("z=", z_text)] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(lbl).monospace().small());
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(txt)
+                                            .desired_width(f32::INFINITY)
+                                            .font(egui::TextStyle::Monospace),
+                                    )
+                                    .changed()
+                                {
+                                    expr_changed = true;
+                                }
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("u:").small());
+                            if ui.add(egui::DragValue::new(u_min).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            if ui.add(egui::DragValue::new(u_max).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            ui.label(RichText::new("v:").small());
+                            if ui.add(egui::DragValue::new(v_min).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                            if ui.add(egui::DragValue::new(v_max).speed(0.1)).changed() {
+                                surface.dirty = true;
+                            }
+                        });
+                        if ui
+                            .add(egui::Slider::new(resolution, 16..=100).text("Malla"))
+                            .changed()
+                        {
+                            surface.dirty = true;
+                        }
+                    }
+                }
+
+                if ui
+                    .add(egui::Slider::new(&mut surface.alpha, 0.15..=1.0).text("Opacidad"))
+                    .changed()
+                {
+                    gpu_dirty = true;
+                }
+
+                if expr_changed {
+                    surface.recompile();
+                    needs_slider_sync = true;
+                    gpu_dirty = true;
+                }
+
+                match &surface.kind {
+                    SurfaceKind::Explicit {
+                        compiled: Err(err), ..
+                    } => {
+                        ui.label(
+                            RichText::new(err)
+                                .small()
+                                .color(Color32::from_rgb(255, 110, 110)),
+                        );
+                    }
+                    SurfaceKind::Parametric {
+                        compiled_x,
+                        compiled_y,
+                        compiled_z,
+                        ..
+                    } => {
+                        for (lbl, res) in [("x", compiled_x), ("y", compiled_y), ("z", compiled_z)]
+                        {
+                            if let Err(err) = res {
+                                ui.label(
+                                    RichText::new(format!("{lbl}(u,v): {err}"))
+                                        .small()
+                                        .color(Color32::from_rgb(255, 110, 110)),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+    }
+
+    if let Some(idx) = to_remove {
+        state.remove_surface(idx);
+    } else {
+        if needs_slider_sync {
+            state.sync_sliders();
+        }
+        if gpu_dirty {
+            state.gpu_surfaces_dirty = true;
+        }
+    }
+}
+
+fn show_3d_render_options(ui: &mut egui::Ui, state: &mut AppState) {
+    egui::CollapsingHeader::new(RichText::new("Renderizado 3D").strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Color:");
+                let mode_name = |m: ColorMode3D| match m {
+                    ColorMode3D::HeightZ => "Altura (Z)",
+                    ColorMode3D::Slope => "Pendiente |∇f|",
+                    ColorMode3D::Solid => "Color sólido",
+                };
+                egui::ComboBox::from_id_salt("color_mode_3d")
+                    .selected_text(mode_name(state.color_mode_3d))
+                    .show_ui(ui, |ui| {
+                        for m in [ColorMode3D::HeightZ, ColorMode3D::Slope, ColorMode3D::Solid] {
+                            ui.selectable_value(&mut state.color_mode_3d, m, mode_name(m));
+                        }
+                    });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("Proyección:");
+                ui.selectable_value(
+                    &mut state.camera_3d.projection,
+                    ProjectionMode::Perspective,
+                    "Perspectiva",
+                );
+                ui.selectable_value(
+                    &mut state.camera_3d.projection,
+                    ProjectionMode::Orthographic,
+                    "Ortográfica",
+                );
+            });
+        });
+}
+
 fn show_sliders_section(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CollapsingHeader::new(RichText::new("Parámetros (Sliders)").strong())
         .default_open(true)
@@ -241,7 +502,6 @@ fn show_integral_section(ui: &mut egui::Ui, state: &mut AppState) {
                 return;
             }
 
-            // Selector de curva explícita
             let explicit_curves: Vec<(usize, String)> = state
                 .curves
                 .iter()
@@ -347,7 +607,10 @@ fn show_integral_section(ui: &mut egui::Ui, state: &mut AppState) {
                 let err = (state.integral.riemann_value - state.integral.exact_value).abs();
                 ui.add_space(4.0);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!("Riemann (n={}): {:.6}", state.integral.n, state.integral.riemann_value));
+                    ui.monospace(format!(
+                        "Riemann (n={}): {:.6}",
+                        state.integral.n, state.integral.riemann_value
+                    ));
                     ui.monospace(format!("Exacta (GL):     {:.6}", state.integral.exact_value));
                     ui.monospace(format!("Error |Δ|:       {err:.6}"));
                 });
@@ -439,7 +702,7 @@ fn show_view_options(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CollapsingHeader::new(RichText::new("Vista").strong())
         .default_open(false)
         .show(ui, |ui| {
-            ui.checkbox(&mut state.show_grid, "Mostrar rejilla adaptativa");
-            ui.checkbox(&mut state.show_axes, "Mostrar ejes X / Y");
+            ui.checkbox(&mut state.show_grid, "Mostrar rejilla");
+            ui.checkbox(&mut state.show_axes, "Mostrar ejes");
         });
 }

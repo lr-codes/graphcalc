@@ -1,10 +1,11 @@
-//! Estado global de la aplicación, gestión de expresiones, sliders y caché con dirty flags.
+//! Estado global de la aplicación 2D/3D, gestión de expresiones, sliders y caché con dirty flags.
 
 use math_core::{
     build_riemann_quads, compile, integrate_expr_1d, riemann_expr_1d, sample_function_2d,
-    sample_parametric_2d, CompiledExpr, Point2D, RiemannMethod, RiemannQuad,
+    sample_parametric_2d, sample_surface_explicit, sample_surface_parametric, CompiledExpr,
+    Point2D, RiemannMethod, RiemannQuad, SurfaceMesh,
 };
-use renderer::Camera2D;
+use renderer::{Camera2D, Camera3D, ColorMode3D};
 
 pub const PALETTE: [[u8; 3]; 8] = [
     [79, 195, 247],  // Celeste
@@ -16,6 +17,13 @@ pub const PALETTE: [[u8; 3]; 8] = [
     [240, 98, 146],  // Rosa
     [174, 213, 129], // Lima
 ];
+
+/// Modo de visualización activo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Mode2D,
+    Mode3D,
+}
 
 /// Tipo de curva 2D editable por el usuario.
 pub enum CurveKind {
@@ -133,6 +141,134 @@ impl CurveEntry {
     }
 }
 
+/// Tipo de superficie 3D editable por el usuario.
+pub enum SurfaceKind {
+    Explicit {
+        expr_text: String,
+        x_min: f64,
+        x_max: f64,
+        y_min: f64,
+        y_max: f64,
+        resolution: usize,
+        compiled: Result<CompiledExpr, String>,
+    },
+    Parametric {
+        x_text: String,
+        y_text: String,
+        z_text: String,
+        u_min: f64,
+        u_max: f64,
+        v_min: f64,
+        v_max: f64,
+        resolution: usize,
+        compiled_x: Result<CompiledExpr, String>,
+        compiled_y: Result<CompiledExpr, String>,
+        compiled_z: Result<CompiledExpr, String>,
+    },
+}
+
+/// Superficie 3D registrada con caché de malla y flag de recálculo.
+pub struct SurfaceEntry {
+    pub id: usize,
+    pub visible: bool,
+    pub color: [u8; 3],
+    pub alpha: f32,
+    pub kind: SurfaceKind,
+    pub cached_mesh: SurfaceMesh,
+    pub dirty: bool,
+}
+
+impl SurfaceEntry {
+    pub fn new_explicit(id: usize, expr_text: impl Into<String>, color: [u8; 3]) -> Self {
+        let text = expr_text.into();
+        let compiled = compile(&text).map_err(|e| e.to_string());
+        Self {
+            id,
+            visible: true,
+            color,
+            alpha: 0.95,
+            kind: SurfaceKind::Explicit {
+                expr_text: text,
+                x_min: -4.0,
+                x_max: 4.0,
+                y_min: -4.0,
+                y_max: 4.0,
+                resolution: 64,
+                compiled,
+            },
+            cached_mesh: SurfaceMesh::default(),
+            dirty: true,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_parametric(
+        id: usize,
+        x_text: impl Into<String>,
+        y_text: impl Into<String>,
+        z_text: impl Into<String>,
+        u_min: f64,
+        u_max: f64,
+        v_min: f64,
+        v_max: f64,
+        color: [u8; 3],
+    ) -> Self {
+        let xt = x_text.into();
+        let yt = y_text.into();
+        let zt = z_text.into();
+        let compiled_x = compile(&xt).map_err(|e| e.to_string());
+        let compiled_y = compile(&yt).map_err(|e| e.to_string());
+        let compiled_z = compile(&zt).map_err(|e| e.to_string());
+        Self {
+            id,
+            visible: true,
+            color,
+            alpha: 0.95,
+            kind: SurfaceKind::Parametric {
+                x_text: xt,
+                y_text: yt,
+                z_text: zt,
+                u_min,
+                u_max,
+                v_min,
+                v_max,
+                resolution: 56,
+                compiled_x,
+                compiled_y,
+                compiled_z,
+            },
+            cached_mesh: SurfaceMesh::default(),
+            dirty: true,
+        }
+    }
+
+    pub fn recompile(&mut self) {
+        match &mut self.kind {
+            SurfaceKind::Explicit {
+                expr_text,
+                compiled,
+                ..
+            } => {
+                *compiled = compile(expr_text).map_err(|e| e.to_string());
+            }
+            SurfaceKind::Parametric {
+                x_text,
+                y_text,
+                z_text,
+                compiled_x,
+                compiled_y,
+                compiled_z,
+                ..
+            } => {
+                *compiled_x = compile(x_text).map_err(|e| e.to_string());
+                *compiled_y = compile(y_text).map_err(|e| e.to_string());
+                *compiled_z = compile(z_text).map_err(|e| e.to_string());
+            }
+        }
+        self.dirty = true;
+    }
+}
+
 /// Parámetro dinámico con slider interactivo y animación opcional.
 pub struct ParamSlider {
     pub name: String,
@@ -210,10 +346,15 @@ impl Default for TangentConfig {
     }
 }
 
-/// Estado principal de GraphCalc.
+/// Estado principal de GraphCalc (2D + 3D).
 pub struct AppState {
-    pub camera: Camera2D,
+    pub mode: ViewMode,
+    pub camera_2d: Camera2D,
+    pub camera_3d: Camera3D,
+    pub color_mode_3d: ColorMode3D,
     pub curves: Vec<CurveEntry>,
+    pub surfaces: Vec<SurfaceEntry>,
+    pub gpu_surfaces_dirty: bool,
     pub sliders: Vec<ParamSlider>,
     pub integral: IntegralConfig,
     pub tangent: TangentConfig,
@@ -225,8 +366,13 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         let mut state = Self {
-            camera: Camera2D::default(),
+            mode: ViewMode::Mode2D,
+            camera_2d: Camera2D::default(),
+            camera_3d: Camera3D::default(),
+            color_mode_3d: ColorMode3D::HeightZ,
             curves: Vec::new(),
+            surfaces: Vec::new(),
+            gpu_surfaces_dirty: true,
             sliders: Vec::new(),
             integral: IntegralConfig::default(),
             tangent: TangentConfig::default(),
@@ -235,9 +381,9 @@ impl Default for AppState {
             next_id: 1,
         };
 
-        // Curvas iniciales de demostración
+        // Curvas 2D iniciales
         state.add_explicit_curve("a * sin(x) + 0.15 * x^2");
-        let mut parametric = CurveEntry::new_parametric(
+        let mut parametric_2d = CurveEntry::new_parametric(
             state.next_id,
             "2 * cos(t)",
             "2 * sin(t)",
@@ -245,9 +391,26 @@ impl Default for AppState {
             std::f64::consts::TAU,
             PALETTE[1],
         );
-        parametric.visible = false;
+        parametric_2d.visible = false;
         state.next_id += 1;
-        state.curves.push(parametric);
+        state.curves.push(parametric_2d);
+
+        // Superficies 3D iniciales
+        state.add_explicit_surface("2 * sin(sqrt(x^2 + y^2) * a) / (1 + 0.15 * (x^2 + y^2))");
+        let mut torus = SurfaceEntry::new_parametric(
+            state.next_id,
+            "(2.2 + 0.75 * cos(v)) * cos(u)",
+            "(2.2 + 0.75 * cos(v)) * sin(u)",
+            "0.75 * sin(v)",
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+            std::f64::consts::TAU,
+            PALETTE[1],
+        );
+        torus.visible = false;
+        state.next_id += 1;
+        state.surfaces.push(torus);
 
         state.sync_sliders();
         state
@@ -292,53 +455,111 @@ impl AppState {
         }
     }
 
-    /// Marca todas las curvas y el cálculo de integral como sucios (e.g., al mover un slider).
+    pub fn add_explicit_surface(&mut self, expr: &str) {
+        let color = PALETTE[(self.next_id - 1) % PALETTE.len()];
+        let entry = SurfaceEntry::new_explicit(self.next_id, expr, color);
+        self.next_id += 1;
+        self.surfaces.push(entry);
+        self.gpu_surfaces_dirty = true;
+        self.sync_sliders();
+    }
+
+    pub fn add_parametric_surface(&mut self, x_expr: &str, y_expr: &str, z_expr: &str) {
+        let color = PALETTE[(self.next_id - 1) % PALETTE.len()];
+        let entry = SurfaceEntry::new_parametric(
+            self.next_id,
+            x_expr,
+            y_expr,
+            z_expr,
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+            std::f64::consts::PI,
+            color,
+        );
+        self.next_id += 1;
+        self.surfaces.push(entry);
+        self.gpu_surfaces_dirty = true;
+        self.sync_sliders();
+    }
+
+    pub fn remove_surface(&mut self, index: usize) {
+        if index < self.surfaces.len() {
+            self.surfaces.remove(index);
+            self.gpu_surfaces_dirty = true;
+            self.sync_sliders();
+        }
+    }
+
+    /// Marca todas las curvas 2D, superficies 3D y el cálculo de integral como sucios.
     pub fn mark_all_dirty(&mut self) {
         for c in &mut self.curves {
             c.dirty = true;
         }
+        for s in &mut self.surfaces {
+            s.dirty = true;
+        }
+        self.gpu_surfaces_dirty = true;
         self.integral.dirty = true;
     }
 
-    /// Sincroniza la lista de sliders con los parámetros detectados en todas las expresiones.
+    /// Sincroniza la lista de sliders con los parámetros detectados en curvas 2D y superficies 3D.
     pub fn sync_sliders(&mut self) {
         let mut needed: Vec<String> = Vec::new();
+        let mut push_params = |expr: &CompiledExpr| {
+            for p in expr.params() {
+                if !needed.contains(p) {
+                    needed.push(p.clone());
+                }
+            }
+        };
+
         for curve in &self.curves {
             match &curve.kind {
                 CurveKind::Explicit {
                     compiled: Ok(expr), ..
-                } => {
-                    for p in expr.params() {
-                        if !needed.contains(p) {
-                            needed.push(p.clone());
-                        }
-                    }
-                }
+                } => push_params(expr),
                 CurveKind::Parametric {
                     compiled_x,
                     compiled_y,
                     ..
                 } => {
                     if let Ok(ex) = compiled_x {
-                        for p in ex.params() {
-                            if !needed.contains(p) {
-                                needed.push(p.clone());
-                            }
-                        }
+                        push_params(ex);
                     }
                     if let Ok(ey) = compiled_y {
-                        for p in ey.params() {
-                            if !needed.contains(p) {
-                                needed.push(p.clone());
-                            }
-                        }
+                        push_params(ey);
                     }
                 }
                 _ => {}
             }
         }
 
-        // Mantener sliders existentes que siguen usándose
+        for surface in &self.surfaces {
+            match &surface.kind {
+                SurfaceKind::Explicit {
+                    compiled: Ok(expr), ..
+                } => push_params(expr),
+                SurfaceKind::Parametric {
+                    compiled_x,
+                    compiled_y,
+                    compiled_z,
+                    ..
+                } => {
+                    if let Ok(ex) = compiled_x {
+                        push_params(ex);
+                    }
+                    if let Ok(ey) = compiled_y {
+                        push_params(ey);
+                    }
+                    if let Ok(ez) = compiled_z {
+                        push_params(ez);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         self.sliders.retain(|s| needed.contains(&s.name));
         for name in needed {
             if !self.sliders.iter().any(|s| s.name == name) {
@@ -347,7 +568,6 @@ impl AppState {
         }
     }
 
-    /// Construye el slice de valores de parámetros en el orden esperado por `expr`.
     pub fn params_for(&self, expr: &CompiledExpr) -> Vec<f64> {
         expr.params()
             .iter()
@@ -361,7 +581,6 @@ impl AppState {
             .collect()
     }
 
-    /// Avanza los sliders que estén en modo animación. Devuelve `true` si alguno cambió.
     pub fn step_animations(&mut self, dt_secs: f64) -> bool {
         let mut changed = false;
         for slider in &mut self.sliders {
@@ -381,11 +600,15 @@ impl AppState {
         changed
     }
 
-    /// Recalcula únicamente las mallas/curvas sucias o cuyo dominio visible haya cambiado.
-    pub fn update_caches(&mut self, x_min: f64, x_max: f64, y_span: f64, viewport_width_px: f64) {
+    /// Recalcula únicamente las curvas 2D sucias o cuyo dominio visible haya cambiado.
+    pub fn update_caches_2d(
+        &mut self,
+        x_min: f64,
+        x_max: f64,
+        y_span: f64,
+        viewport_width_px: f64,
+    ) {
         let samples = ((viewport_width_px * 1.5) as usize).clamp(300, 2400);
-
-        // Precomputar los valores de parámetros para evitar problemas de borrow con self.curves
         let sliders_snapshot: Vec<(String, f64)> = self
             .sliders
             .iter()
@@ -481,6 +704,101 @@ impl AppState {
                 self.integral.exact_value = f64::NAN;
             }
             self.integral.dirty = false;
+        }
+    }
+
+    /// Recalcula únicamente las mallas 3D marcadas como sucias.
+    pub fn update_caches_3d(&mut self) {
+        let sliders_snapshot: Vec<(String, f64)> = self
+            .sliders
+            .iter()
+            .map(|s| (s.name.clone(), s.value))
+            .collect();
+
+        let resolve_params = |expr: &CompiledExpr| -> Vec<f64> {
+            expr.params()
+                .iter()
+                .map(|name| {
+                    sliders_snapshot
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(1.0)
+                })
+                .collect()
+        };
+
+        let mut any_rebuilt = false;
+        for surface in &mut self.surfaces {
+            if !surface.visible || !surface.dirty {
+                continue;
+            }
+            match &surface.kind {
+                SurfaceKind::Explicit {
+                    x_min,
+                    x_max,
+                    y_min,
+                    y_max,
+                    resolution,
+                    compiled,
+                    ..
+                } => {
+                    if let Ok(expr) = compiled {
+                        let params = resolve_params(expr);
+                        surface.cached_mesh = sample_surface_explicit(
+                            expr,
+                            *x_min,
+                            *x_max,
+                            *y_min,
+                            *y_max,
+                            *resolution,
+                            *resolution,
+                            &params,
+                        );
+                    } else {
+                        surface.cached_mesh = SurfaceMesh::default();
+                    }
+                }
+                SurfaceKind::Parametric {
+                    u_min,
+                    u_max,
+                    v_min,
+                    v_max,
+                    resolution,
+                    compiled_x,
+                    compiled_y,
+                    compiled_z,
+                    ..
+                } => {
+                    if let (Ok(ex), Ok(ey), Ok(ez)) = (compiled_x, compiled_y, compiled_z) {
+                        let px = resolve_params(ex);
+                        let py = resolve_params(ey);
+                        let pz = resolve_params(ez);
+                        surface.cached_mesh = sample_surface_parametric(
+                            ex,
+                            ey,
+                            ez,
+                            *u_min,
+                            *u_max,
+                            *v_min,
+                            *v_max,
+                            *resolution,
+                            *resolution,
+                            &px,
+                            &py,
+                            &pz,
+                        );
+                    } else {
+                        surface.cached_mesh = SurfaceMesh::default();
+                    }
+                }
+            }
+            surface.dirty = false;
+            any_rebuilt = true;
+        }
+
+        if any_rebuilt {
+            self.gpu_surfaces_dirty = true;
         }
     }
 }

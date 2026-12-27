@@ -13,7 +13,8 @@ pub use integrate::{
     riemann_sum, simpson, RiemannMethod,
 };
 pub use mesh_gen::{
-    build_riemann_quads, sample_function_2d, sample_parametric_2d, Point2D, RiemannQuad,
+    build_riemann_quads, sample_function_2d, sample_parametric_2d, sample_surface_explicit,
+    sample_surface_parametric, Point2D, RiemannQuad, SurfaceMesh, Vertex3D,
 };
 pub use parser::{parse, BinOp, Expr, Func, ParseError, UnaryOp, Var};
 pub use vm::{CompiledExpr, DualEnv, EvalEnv, Op};

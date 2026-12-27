@@ -6,3 +6,5 @@ edition = "2021"
 [dependencies]
 math_core = { path = "../math_core" }
 glam = "0.29"
+glow = "0.16"
+bytemuck = { version = "1", features = ["derive"] }

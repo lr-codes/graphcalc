@@ -22,12 +22,12 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
 
             // 1. Interacción de cámara (pan, zoom centrado en cursor, doble clic para reset)
             if response.double_clicked() {
-                state.camera.reset();
+                state.camera_2d.reset();
             }
             if response.dragged() {
                 let delta = response.drag_delta();
                 state
-                    .camera
+                    .camera_2d
                     .pan_screen_delta(DVec2::new(delta.x as f64, delta.y as f64));
             }
             if response.hovered() {
@@ -46,24 +46,24 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
                         .map(|p| DVec2::new((p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64))
                         .unwrap_or(vp_size * 0.5);
                     state
-                        .camera
+                        .camera_2d
                         .zoom_at_screen_pos(factor, cursor_pos, vp_size);
                 }
             }
 
             // 2. Actualizar cachés bajo demanda según dominio visible
-            let (world_min, world_max) = state.camera.visible_world_bounds(vp_size);
+            let (world_min, world_max) = state.camera_2d.visible_world_bounds(vp_size);
             let y_span = (world_max.y - world_min.y).abs();
-            state.update_caches(world_min.x, world_max.x, y_span, vp_size.x);
+            state.update_caches_2d(world_min.x, world_max.x, y_span, vp_size.x);
 
             // 3. Dibujo en Painter con recorte al viewport
             let painter = ui.painter_at(rect);
 
             if state.show_grid {
-                draw_adaptive_grid(&painter, rect, &state.camera, vp_size, world_min, world_max);
+                draw_adaptive_grid(&painter, rect, &state.camera_2d, vp_size, world_min, world_max);
             }
             if state.show_axes {
-                draw_axes_and_labels(&painter, rect, &state.camera, vp_size, world_min, world_max);
+                draw_axes_and_labels(&painter, rect, &state.camera_2d, vp_size, world_min, world_max);
             }
 
             // 4. Integral de área (región sombreada + rectángulos/trapecios de Riemann)
@@ -81,7 +81,7 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
                 for segment in &curve.cached_segments {
                     let pts: Vec<Pos2> = segment
                         .iter()
-                        .map(|p| to_pos2(&state.camera, rect, vp_size, p.x, p.y))
+                        .map(|p| to_pos2(&state.camera_2d, rect, vp_size, p.x, p.y))
                         .collect();
                     if pts.len() >= 2 {
                         painter.add(Shape::line(pts, stroke));
@@ -97,7 +97,7 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
             // 7. HUD de coordenadas del cursor
             if let Some(pos) = response.hover_pos() {
                 let local = DVec2::new((pos.x - rect.min.x) as f64, (pos.y - rect.min.y) as f64);
-                let w = state.camera.screen_to_world(local, vp_size);
+                let w = state.camera_2d.screen_to_world(local, vp_size);
                 draw_cursor_hud(&painter, rect, w);
             }
         });
@@ -281,10 +281,10 @@ fn draw_integral_overlay(
                 Color32::from_rgba_unmultiplied(255, 112, 67, 36)
             };
             let poly = vec![
-                to_pos2(&state.camera, rect, vp_size, x0, 0.0),
-                to_pos2(&state.camera, rect, vp_size, x0, y0),
-                to_pos2(&state.camera, rect, vp_size, x1, y1),
-                to_pos2(&state.camera, rect, vp_size, x1, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, x0, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, x0, y0),
+                to_pos2(&state.camera_2d, rect, vp_size, x1, y1),
+                to_pos2(&state.camera_2d, rect, vp_size, x1, 0.0),
             ];
             painter.add(Shape::convex_polygon(poly, fill, Stroke::NONE));
         }
@@ -310,23 +310,23 @@ fn draw_integral_overlay(
             let t = q.y0_top.abs() / (q.y0_top.abs() + q.y1_top.abs());
             let xm = q.x0 + t * (q.x1 - q.x0);
             let tri1 = vec![
-                to_pos2(&state.camera, rect, vp_size, q.x0, 0.0),
-                to_pos2(&state.camera, rect, vp_size, q.x0, q.y0_top),
-                to_pos2(&state.camera, rect, vp_size, xm, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x0, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x0, q.y0_top),
+                to_pos2(&state.camera_2d, rect, vp_size, xm, 0.0),
             ];
             let tri2 = vec![
-                to_pos2(&state.camera, rect, vp_size, xm, 0.0),
-                to_pos2(&state.camera, rect, vp_size, q.x1, q.y1_top),
-                to_pos2(&state.camera, rect, vp_size, q.x1, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, xm, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x1, q.y1_top),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x1, 0.0),
             ];
             painter.add(Shape::convex_polygon(tri1, fill, Stroke::new(1.0_f32, border)));
             painter.add(Shape::convex_polygon(tri2, fill, Stroke::new(1.0_f32, border)));
         } else {
             let poly = vec![
-                to_pos2(&state.camera, rect, vp_size, q.x0, 0.0),
-                to_pos2(&state.camera, rect, vp_size, q.x0, q.y0_top),
-                to_pos2(&state.camera, rect, vp_size, q.x1, q.y1_top),
-                to_pos2(&state.camera, rect, vp_size, q.x1, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x0, 0.0),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x0, q.y0_top),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x1, q.y1_top),
+                to_pos2(&state.camera_2d, rect, vp_size, q.x1, 0.0),
             ];
             painter.add(Shape::convex_polygon(poly, fill, Stroke::new(1.0_f32, border)));
         }
@@ -359,8 +359,8 @@ fn draw_tangent_overlay(
     // Recta tangente: y = d.val + d.der * (x - x0)
     let y_left = d.val + d.der * (world_min.x - x0);
     let y_right = d.val + d.der * (world_max.x - x0);
-    let p_left = to_pos2(&state.camera, rect, vp_size, world_min.x, y_left);
-    let p_right = to_pos2(&state.camera, rect, vp_size, world_max.x, y_right);
+    let p_left = to_pos2(&state.camera_2d, rect, vp_size, world_min.x, y_left);
+    let p_right = to_pos2(&state.camera_2d, rect, vp_size, world_max.x, y_right);
     painter.line_segment(
         [p_left, p_right],
         Stroke::new(2.0_f32, Color32::from_rgb(255, 213, 79)),
@@ -376,16 +376,16 @@ fn draw_tangent_overlay(
             let sy_right = d.val + slope * (world_max.x - x0);
             painter.line_segment(
                 [
-                    to_pos2(&state.camera, rect, vp_size, world_min.x, sy_left),
-                    to_pos2(&state.camera, rect, vp_size, world_max.x, sy_right),
+                    to_pos2(&state.camera_2d, rect, vp_size, world_min.x, sy_left),
+                    to_pos2(&state.camera_2d, rect, vp_size, world_max.x, sy_right),
                 ],
                 Stroke::new(1.5_f32, Color32::from_rgb(240, 98, 146)),
             );
 
             // Catetos Δx y Δy
-            let p0 = to_pos2(&state.camera, rect, vp_size, x0, d.val);
-            let p_corner = to_pos2(&state.camera, rect, vp_size, x1, d.val);
-            let p1 = to_pos2(&state.camera, rect, vp_size, x1, y1);
+            let p0 = to_pos2(&state.camera_2d, rect, vp_size, x0, d.val);
+            let p_corner = to_pos2(&state.camera_2d, rect, vp_size, x1, d.val);
+            let p1 = to_pos2(&state.camera_2d, rect, vp_size, x1, y1);
             let guide = Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(240, 98, 146, 180));
             painter.line_segment([p0, p_corner], guide);
             painter.line_segment([p_corner, p1], guide);
@@ -394,7 +394,7 @@ fn draw_tangent_overlay(
     }
 
     // Punto de tangencia (x0, f(x0))
-    let p0 = to_pos2(&state.camera, rect, vp_size, x0, d.val);
+    let p0 = to_pos2(&state.camera_2d, rect, vp_size, x0, d.val);
     painter.circle_filled(p0, 5.5, Color32::from_rgb(255, 213, 79));
     painter.circle_stroke(p0, 5.5, Stroke::new(1.5_f32, BG_COLOR));
 }
