@@ -1,0 +1,974 @@
+//! Laboratorio de cálculo multivariable 3D:
+//! - Plano tangente, vector normal y gradiente ∇f
+//! - Derivadas parciales con plano de corte y tangente
+//! - Intersección de dos superficies (S1 ∩ S2), modo aislado e integral de línea con cortina
+//! - Volumen e integral doble bajo una superficie o entre dos superficies
+
+use crate::state::{AppState, ParamSlider, SurfaceEntry, SurfaceKind};
+use eframe::egui::{self, Color32, RichText};
+use math_core::{
+    build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_mesh,
+    build_volume_walls_mesh, compile, curve_3d_arc_length, line_integral_over_segments,
+    sample_intersection_meshes, sample_slice_curve_3d, volume_between_surfaces,
+    volume_under_surface, CompiledExpr, SurfaceMesh,
+};
+use renderer::{push_arrow_3d, OverlayLine};
+
+pub struct Tangent3DConfig {
+    pub enabled: bool,
+    pub surface_idx: usize,
+    pub x0: f64,
+    pub y0: f64,
+    pub plane_size: f32,
+    pub show_normal: bool,
+    pub show_gradient: bool,
+    pub z0: f64,
+    pub fx: f64,
+    pub fy: f64,
+}
+
+impl Default for Tangent3DConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            surface_idx: 0,
+            x0: 1.0,
+            y0: 0.5,
+            plane_size: 1.5,
+            show_normal: true,
+            show_gradient: true,
+            z0: f64::NAN,
+            fx: f64::NAN,
+            fy: f64::NAN,
+        }
+    }
+}
+
+pub struct PartialSliceConfig {
+    pub enabled: bool,
+    pub surface_idx: usize,
+    /// `true` fija `y = slice_val` (muestra ∂f/∂x); `false` fija `x = slice_val` (muestra ∂f/∂y).
+    pub fix_y: bool,
+    pub slice_val: f64,
+    pub point_val: f64,
+    pub z_val: f64,
+    pub partial_deriv: f64,
+}
+
+impl Default for PartialSliceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            surface_idx: 0,
+            fix_y: true,
+            slice_val: 0.5,
+            point_val: 1.0,
+            z_val: f64::NAN,
+            partial_deriv: f64::NAN,
+        }
+    }
+}
+
+pub struct IntersectionConfig {
+    pub enabled: bool,
+    pub surface_a: usize,
+    pub surface_b: usize,
+    /// Oculta las superficies originales para inspeccionar únicamente la curva de intersección.
+    pub isolate_curve: bool,
+    /// Vuelve semitransparentes las superficies para ver mejor la intersección.
+    pub ghost_surfaces: bool,
+    pub integrand_text: String,
+    pub integrand_compiled: Result<CompiledExpr, String>,
+    pub show_curtain: bool,
+    pub segments: Vec<([f32; 3], [f32; 3])>,
+    pub arc_length: f64,
+    pub line_integral: f64,
+}
+
+impl Default for IntersectionConfig {
+    fn default() -> Self {
+        let integrand_text = "z".to_string();
+        let integrand_compiled = compile(&integrand_text).map_err(|e| e.to_string());
+        Self {
+            enabled: false,
+            surface_a: 0,
+            surface_b: 1,
+            isolate_curve: false,
+            ghost_surfaces: true,
+            integrand_text,
+            integrand_compiled,
+            show_curtain: false,
+            segments: Vec::new(),
+            arc_length: 0.0,
+            line_integral: 0.0,
+        }
+    }
+}
+
+pub struct VolumeConfig {
+    pub enabled: bool,
+    pub between_two: bool,
+    pub surface_a: usize,
+    pub surface_b: usize,
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub show_walls: bool,
+    pub signed_value: f64,
+    pub abs_value: f64,
+}
+
+impl Default for VolumeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            between_two: false,
+            surface_a: 0,
+            surface_b: 1,
+            x_min: -2.0,
+            x_max: 2.0,
+            y_min: -2.0,
+            y_max: 2.0,
+            show_walls: true,
+            signed_value: f64::NAN,
+            abs_value: f64::NAN,
+        }
+    }
+}
+
+/// Estado del laboratorio multivariable 3D con cachés de geometría overlay.
+pub struct Lab3DState {
+    pub tangent: Tangent3DConfig,
+    pub slice: PartialSliceConfig,
+    pub intersection: IntersectionConfig,
+    pub volume: VolumeConfig,
+    pub dirty: bool,
+    /// Mallas translúcidas sólidas: `(malla, color_rgb, alpha)`.
+    pub overlay_meshes: Vec<(SurfaceMesh, [f32; 3], f32)>,
+    /// Segmentos y flechas 3D coloreadas.
+    pub overlay_lines: Vec<OverlayLine>,
+}
+
+impl Default for Lab3DState {
+    fn default() -> Self {
+        Self {
+            tangent: Tangent3DConfig::default(),
+            slice: PartialSliceConfig::default(),
+            intersection: IntersectionConfig::default(),
+            volume: VolumeConfig::default(),
+            dirty: true,
+            overlay_meshes: Vec::new(),
+            overlay_lines: Vec::new(),
+        }
+    }
+}
+
+fn resolve_params(expr: &CompiledExpr, sliders: &[ParamSlider]) -> Vec<f64> {
+    expr.params()
+        .iter()
+        .map(|name| {
+            sliders
+                .iter()
+                .find(|s| &s.name == name)
+                .map(|s| s.value)
+                .unwrap_or(1.0)
+        })
+        .collect()
+}
+
+fn explicit_surface_info(surface: &SurfaceEntry) -> Option<(&CompiledExpr, f64, f64, f64, f64)> {
+    match &surface.kind {
+        SurfaceKind::Explicit {
+            is_implicit: false,
+            x_min,
+            x_max,
+            y_min,
+            y_max,
+            compiled: Ok(expr),
+            ..
+        } => Some((expr, *x_min, *x_max, *y_min, *y_max)),
+        _ => None,
+    }
+}
+
+impl Lab3DState {
+    /// Recalcula las geometrías y magnitudes numéricas del laboratorio 3D cuando `dirty == true`.
+    pub fn recompute(&mut self, surfaces: &[SurfaceEntry], sliders: &[ParamSlider]) {
+        if !self.dirty {
+            return;
+        }
+        self.overlay_meshes.clear();
+        self.overlay_lines.clear();
+
+        // 1. Plano tangente, normal y gradiente ∇f
+        if self.tangent.enabled {
+            if let Some((expr, _, _, _, _)) = surfaces
+                .get(self.tangent.surface_idx)
+                .and_then(explicit_surface_info)
+            {
+                let params = resolve_params(expr, sliders);
+                let (z0, fx, fy) = expr.gradient_2d(self.tangent.x0, self.tangent.y0, &params);
+                self.tangent.z0 = z0;
+                self.tangent.fx = fx;
+                self.tangent.fy = fy;
+
+                if z0.is_finite() && fx.is_finite() && fy.is_finite() {
+                    let p0 = [self.tangent.x0 as f32, self.tangent.y0 as f32, z0 as f32];
+                    let plane = build_tangent_plane_mesh(
+                        p0[0],
+                        p0[1],
+                        p0[2],
+                        fx as f32,
+                        fy as f32,
+                        self.tangent.plane_size,
+                    );
+                    self.overlay_meshes.push((plane, [1.0, 0.82, 0.25], 0.42));
+
+                    if self.tangent.show_normal {
+                        let n_raw = glam::Vec3::new(-fx as f32, -fy as f32, 1.0);
+                        let n_unit = n_raw.normalize_or_zero() * 1.4;
+                        let tip = (glam::Vec3::from(p0) + n_unit).to_array();
+                        push_arrow_3d(&mut self.overlay_lines, p0, tip, [1.0, 0.85, 0.25, 1.0]);
+                    }
+
+                    if self.tangent.show_gradient {
+                        let g_base = [p0[0], p0[1], 0.01];
+                        let g_vec = glam::Vec3::new(fx as f32, fy as f32, 0.0);
+                        let g_len = g_vec.length();
+                        let g_vis = if g_len > 3.5 {
+                            g_vec / g_len * 3.5
+                        } else {
+                            g_vec
+                        };
+                        let g_tip = [g_base[0] + g_vis.x, g_base[1] + g_vis.y, 0.01];
+                        push_arrow_3d(
+                            &mut self.overlay_lines,
+                            g_base,
+                            g_tip,
+                            [0.98, 0.38, 0.62, 1.0],
+                        );
+                        // Línea vertical de proyección desde (x0, y0, 0) a (x0, y0, z0)
+                        self.overlay_lines.push(OverlayLine {
+                            a: [p0[0], p0[1], 0.0],
+                            b: p0,
+                            color: [0.98, 0.38, 0.62, 0.6],
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Derivadas parciales: plano de corte + curva resaltada + recta tangente
+        if self.slice.enabled {
+            if let Some((expr, x_min, x_max, y_min, y_max)) = surfaces
+                .get(self.slice.surface_idx)
+                .and_then(explicit_surface_info)
+            {
+                let params = resolve_params(expr, sliders);
+                let (lo, hi) = if self.slice.fix_y {
+                    (x_min, x_max)
+                } else {
+                    (y_min, y_max)
+                };
+                let slice_plane = build_slice_plane_mesh(
+                    self.slice.fix_y,
+                    self.slice.slice_val as f32,
+                    lo as f32,
+                    hi as f32,
+                    -3.5,
+                    3.5,
+                );
+                self.overlay_meshes
+                    .push((slice_plane, [0.35, 0.78, 0.98], 0.22));
+
+                let curve_segs = sample_slice_curve_3d(
+                    expr,
+                    self.slice.fix_y,
+                    self.slice.slice_val,
+                    lo,
+                    hi,
+                    140,
+                    &params,
+                );
+                for (a, b) in curve_segs {
+                    self.overlay_lines.push(OverlayLine {
+                        a,
+                        b,
+                        color: [0.25, 0.95, 1.0, 1.0],
+                    });
+                }
+
+                let (px, py) = if self.slice.fix_y {
+                    (self.slice.point_val, self.slice.slice_val)
+                } else {
+                    (self.slice.slice_val, self.slice.point_val)
+                };
+                let (z, fx, fy) = expr.gradient_2d(px, py, &params);
+                let slope = if self.slice.fix_y { fx } else { fy };
+                self.slice.z_val = z;
+                self.slice.partial_deriv = slope;
+
+                if z.is_finite() && slope.is_finite() {
+                    let p0 = [px as f32, py as f32, z as f32];
+                    let dir = if self.slice.fix_y {
+                        glam::Vec3::new(1.0, 0.0, slope as f32)
+                    } else {
+                        glam::Vec3::new(0.0, 1.0, slope as f32)
+                    }
+                    .normalize_or_zero();
+                    let a = (glam::Vec3::from(p0) - dir * 1.4).to_array();
+                    let b = (glam::Vec3::from(p0) + dir * 1.6).to_array();
+                    push_arrow_3d(&mut self.overlay_lines, a, b, [1.0, 0.62, 0.20, 1.0]);
+                }
+            }
+        }
+
+        // 3. Intersección de dos superficies (S1 ∩ S2) + integral de línea + cortina
+        if self.intersection.enabled
+            && self.intersection.surface_a != self.intersection.surface_b
+            && self.intersection.surface_a < surfaces.len()
+            && self.intersection.surface_b < surfaces.len()
+        {
+            let m1 = &surfaces[self.intersection.surface_a].cached_mesh;
+            let m2 = &surfaces[self.intersection.surface_b].cached_mesh;
+            let segs = sample_intersection_meshes(m1, m2);
+            self.intersection.arc_length = curve_3d_arc_length(&segs);
+
+            if let Ok(integrand) = &self.intersection.integrand_compiled {
+                let iparams = resolve_params(integrand, sliders);
+                self.intersection.line_integral =
+                    line_integral_over_segments(&segs, integrand, &iparams);
+
+                if self.intersection.show_curtain && !segs.is_empty() {
+                    let (pos_m, neg_m) =
+                        build_curtain_from_segments(&segs, Some((integrand, &iparams)));
+                    if !pos_m.indices.is_empty() {
+                        self.overlay_meshes.push((pos_m, [0.25, 0.82, 0.96], 0.55));
+                    }
+                    if !neg_m.indices.is_empty() {
+                        self.overlay_meshes.push((neg_m, [0.98, 0.42, 0.32], 0.55));
+                    }
+                }
+            } else {
+                self.intersection.line_integral = f64::NAN;
+            }
+
+            for &(a, b) in &segs {
+                self.overlay_lines.push(OverlayLine {
+                    a,
+                    b,
+                    color: [1.0, 0.90, 0.18, 1.0],
+                });
+            }
+            self.intersection.segments = segs;
+        } else {
+            self.intersection.segments.clear();
+            self.intersection.arc_length = 0.0;
+            self.intersection.line_integral = 0.0;
+        }
+
+        // 4. Volumen bajo una superficie o entre dos superficies
+        if self.volume.enabled {
+            if let Some((f1, _, _, _, _)) = surfaces
+                .get(self.volume.surface_a)
+                .and_then(explicit_surface_info)
+            {
+                let p1 = resolve_params(f1, sliders);
+                if self.volume.between_two {
+                    if let Some((f2, _, _, _, _)) = surfaces
+                        .get(self.volume.surface_b)
+                        .and_then(explicit_surface_info)
+                    {
+                        let p2 = resolve_params(f2, sliders);
+                        let (signed, abs_v) = volume_between_surfaces(
+                            f1,
+                            f2,
+                            self.volume.x_min,
+                            self.volume.x_max,
+                            self.volume.y_min,
+                            self.volume.y_max,
+                            &p1,
+                            &p2,
+                        );
+                        self.volume.signed_value = signed;
+                        self.volume.abs_value = abs_v;
+                        if self.volume.show_walls {
+                            let walls = build_volume_walls_mesh(
+                                f1,
+                                Some((f2, &p2)),
+                                self.volume.x_min,
+                                self.volume.x_max,
+                                self.volume.y_min,
+                                self.volume.y_max,
+                                36,
+                                &p1,
+                            );
+                            self.overlay_meshes.push((walls, [0.45, 0.85, 0.55], 0.35));
+                        }
+                    }
+                } else {
+                    let (signed, abs_v) = volume_under_surface(
+                        f1,
+                        self.volume.x_min,
+                        self.volume.x_max,
+                        self.volume.y_min,
+                        self.volume.y_max,
+                        &p1,
+                    );
+                    self.volume.signed_value = signed;
+                    self.volume.abs_value = abs_v;
+                    if self.volume.show_walls {
+                        let walls = build_volume_walls_mesh(
+                            f1,
+                            None,
+                            self.volume.x_min,
+                            self.volume.x_max,
+                            self.volume.y_min,
+                            self.volume.y_max,
+                            36,
+                            &p1,
+                        );
+                        self.overlay_meshes.push((walls, [0.35, 0.78, 0.98], 0.32));
+                    }
+                }
+            }
+        }
+
+        self.dirty = false;
+    }
+}
+
+fn surface_label(s: &SurfaceEntry) -> String {
+    match &s.kind {
+        SurfaceKind::Explicit {
+            expr_text,
+            is_implicit: true,
+            ..
+        } => format!("F{}: {expr_text}", s.id),
+        SurfaceKind::Explicit {
+            expr_text,
+            is_implicit: false,
+            ..
+        } => format!("S{}: z = {expr_text}", s.id),
+        SurfaceKind::Parametric { .. } => format!("r{}(u, v)", s.id),
+    }
+}
+
+/// Dibuja las secciones interactivas del Laboratorio de Cálculo Multivariable en el panel lateral.
+pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
+    let mut lab_dirty = false;
+    let mut gpu_dirty = false;
+
+    let all_surfaces: Vec<(usize, String)> = state
+        .surfaces
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, surface_label(s)))
+        .collect();
+
+    let explicit_surfaces: Vec<(usize, String)> = state
+        .surfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| explicit_surface_info(s).is_some())
+        .map(|(i, s)| (i, surface_label(s)))
+        .collect();
+
+    // --- 1. Intersección S1 ∩ S2 e integral de línea ---
+    egui::CollapsingHeader::new(RichText::new("Intersección S₁ ∩ S₂ e integral").strong())
+        .default_open(false)
+        .show(ui, |ui| {
+            if ui
+                .checkbox(&mut state.lab3d.intersection.enabled, "Calcular intersección")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if !state.lab3d.intersection.enabled {
+                return;
+            }
+            if all_surfaces.len() < 2 {
+                ui.label(RichText::new("Añade al menos 2 superficies 3D.").weak());
+                return;
+            }
+
+            if state.lab3d.intersection.surface_a >= all_surfaces.len() {
+                state.lab3d.intersection.surface_a = 0;
+            }
+            if state.lab3d.intersection.surface_b >= all_surfaces.len() {
+                state.lab3d.intersection.surface_b = 1;
+            }
+
+            ui.horizontal(|ui| {
+                ui.label("S₁:");
+                let lbl_a = all_surfaces[state.lab3d.intersection.surface_a].1.as_str();
+                egui::ComboBox::from_id_salt("inter_s1")
+                    .selected_text(lbl_a)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (i, lbl) in &all_surfaces {
+                            if ui
+                                .selectable_value(&mut state.lab3d.intersection.surface_a, *i, lbl)
+                                .changed()
+                            {
+                                lab_dirty = true;
+                                gpu_dirty = true;
+                            }
+                        }
+                    });
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("S₂:");
+                let lbl_b = all_surfaces[state.lab3d.intersection.surface_b].1.as_str();
+                egui::ComboBox::from_id_salt("inter_s2")
+                    .selected_text(lbl_b)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (i, lbl) in &all_surfaces {
+                            if ui
+                                .selectable_value(&mut state.lab3d.intersection.surface_b, *i, lbl)
+                                .changed()
+                            {
+                                lab_dirty = true;
+                                gpu_dirty = true;
+                            }
+                        }
+                    });
+            });
+
+            if ui
+                .checkbox(
+                    &mut state.lab3d.intersection.isolate_curve,
+                    "Ver solo intersección",
+                )
+                .changed()
+            {
+                gpu_dirty = true;
+            }
+            if !state.lab3d.intersection.isolate_curve
+                && ui
+                    .checkbox(
+                        &mut state.lab3d.intersection.ghost_surfaces,
+                        "Superficies semitransparentes",
+                    )
+                    .changed()
+            {
+                gpu_dirty = true;
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("g(x,y,z)=").monospace().small());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut state.lab3d.intersection.integrand_text)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    )
+                    .changed()
+                {
+                    state.lab3d.intersection.integrand_compiled =
+                        compile(&state.lab3d.intersection.integrand_text)
+                            .map_err(|e| e.to_string());
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+            });
+            if let Err(err) = &state.lab3d.intersection.integrand_compiled {
+                ui.label(
+                    RichText::new(err)
+                        .small()
+                        .color(Color32::from_rgb(255, 110, 110)),
+                );
+            }
+
+            if ui
+                .checkbox(
+                    &mut state.lab3d.intersection.show_curtain,
+                    "Mostrar cortina de integral",
+                )
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.monospace(format!(
+                    "Segmentos:     {}",
+                    state.lab3d.intersection.segments.len()
+                ));
+                ui.monospace(format!(
+                    "Longitud ∫ds:  {:.5}",
+                    state.lab3d.intersection.arc_length
+                ));
+                if state.lab3d.intersection.line_integral.is_finite() {
+                    ui.monospace(format!(
+                        "∫_C g ds:      {:.5}",
+                        state.lab3d.intersection.line_integral
+                    ));
+                }
+            });
+        });
+
+    ui.add_space(6.0);
+
+    // --- 2. Plano tangente, normal y gradiente ---
+    egui::CollapsingHeader::new(RichText::new("Plano tangente y gradiente ∇f").strong())
+        .default_open(false)
+        .show(ui, |ui| {
+            if ui
+                .checkbox(&mut state.lab3d.tangent.enabled, "Mostrar plano tangente")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if !state.lab3d.tangent.enabled {
+                return;
+            }
+            if explicit_surfaces.is_empty() {
+                ui.label(RichText::new("Añade una superficie explícita z = f(x, y).").weak());
+                return;
+            }
+            if !explicit_surfaces
+                .iter()
+                .any(|(i, _)| *i == state.lab3d.tangent.surface_idx)
+            {
+                state.lab3d.tangent.surface_idx = explicit_surfaces[0].0;
+                lab_dirty = true;
+            }
+
+            let sel = explicit_surfaces
+                .iter()
+                .find(|(i, _)| *i == state.lab3d.tangent.surface_idx)
+                .map(|(_, l)| l.as_str())
+                .unwrap_or("");
+            egui::ComboBox::from_id_salt("tan3d_surface")
+                .selected_text(sel)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (i, lbl) in &explicit_surfaces {
+                        if ui
+                            .selectable_value(&mut state.lab3d.tangent.surface_idx, *i, lbl)
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                    }
+                });
+
+            if ui
+                .add(egui::Slider::new(&mut state.lab3d.tangent.x0, -4.0..=4.0).text("x₀"))
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut state.lab3d.tangent.y0, -4.0..=4.0).text("y₀"))
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if ui
+                .checkbox(&mut state.lab3d.tangent.show_normal, "Flecha normal n")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if ui
+                .checkbox(
+                    &mut state.lab3d.tangent.show_gradient,
+                    "Flecha gradiente ∇f (en z=0)",
+                )
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+
+            if state.lab3d.tangent.z0.is_finite() {
+                let fx = state.lab3d.tangent.fx;
+                let fy = state.lab3d.tangent.fy;
+                let grad_norm = (fx * fx + fy * fy).sqrt();
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.monospace(format!("z₀    = {:.5}", state.lab3d.tangent.z0));
+                    ui.monospace(format!("∂f/∂x = {:.5}", fx));
+                    ui.monospace(format!("∂f/∂y = {:.5}", fy));
+                    ui.monospace(format!("|∇f|  = {:.5}", grad_norm));
+                });
+            }
+        });
+
+    ui.add_space(6.0);
+
+    // --- 3. Derivadas parciales (plano de corte) ---
+    egui::CollapsingHeader::new(RichText::new("Derivadas parciales (corte)").strong())
+        .default_open(false)
+        .show(ui, |ui| {
+            if ui
+                .checkbox(&mut state.lab3d.slice.enabled, "Mostrar plano de corte")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if !state.lab3d.slice.enabled {
+                return;
+            }
+            if explicit_surfaces.is_empty() {
+                ui.label(RichText::new("Añade una superficie explícita z = f(x, y).").weak());
+                return;
+            }
+            if !explicit_surfaces
+                .iter()
+                .any(|(i, _)| *i == state.lab3d.slice.surface_idx)
+            {
+                state.lab3d.slice.surface_idx = explicit_surfaces[0].0;
+                lab_dirty = true;
+            }
+
+            let sel = explicit_surfaces
+                .iter()
+                .find(|(i, _)| *i == state.lab3d.slice.surface_idx)
+                .map(|(_, l)| l.as_str())
+                .unwrap_or("");
+            egui::ComboBox::from_id_salt("slice_surface")
+                .selected_text(sel)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (i, lbl) in &explicit_surfaces {
+                        if ui
+                            .selectable_value(&mut state.lab3d.slice.surface_idx, *i, lbl)
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                    }
+                });
+
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_value(&mut state.lab3d.slice.fix_y, true, "y = y₀ (∂f/∂x)")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .selectable_value(&mut state.lab3d.slice.fix_y, false, "x = x₀ (∂f/∂y)")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+            });
+
+            let (plane_lbl, pt_lbl) = if state.lab3d.slice.fix_y {
+                ("y₀", "x₀")
+            } else {
+                ("x₀", "y₀")
+            };
+            if ui
+                .add(egui::Slider::new(&mut state.lab3d.slice.slice_val, -4.0..=4.0).text(plane_lbl))
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if ui
+                .add(egui::Slider::new(&mut state.lab3d.slice.point_val, -4.0..=4.0).text(pt_lbl))
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+
+            if state.lab3d.slice.partial_deriv.is_finite() {
+                let sym = if state.lab3d.slice.fix_y { "∂f/∂x" } else { "∂f/∂y" };
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.monospace(format!("z    = {:.5}", state.lab3d.slice.z_val));
+                    ui.monospace(format!("{sym} = {:.5}", state.lab3d.slice.partial_deriv));
+                });
+            }
+        });
+
+    ui.add_space(6.0);
+
+    // --- 4. Volumen e integral doble (bajo o entre superficies) ---
+    egui::CollapsingHeader::new(RichText::new("Volumen / Integral doble ∬").strong())
+        .default_open(false)
+        .show(ui, |ui| {
+            if ui
+                .checkbox(&mut state.lab3d.volume.enabled, "Calcular volumen ∬_D")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+            if !state.lab3d.volume.enabled {
+                return;
+            }
+            if explicit_surfaces.is_empty() {
+                ui.label(RichText::new("Añade al menos una superficie z = f(x, y).").weak());
+                return;
+            }
+
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_value(&mut state.lab3d.volume.between_two, false, "Bajo S₁")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .selectable_value(&mut state.lab3d.volume.between_two, true, "Entre S₁ y S₂")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+            });
+
+            if !explicit_surfaces
+                .iter()
+                .any(|(i, _)| *i == state.lab3d.volume.surface_a)
+            {
+                state.lab3d.volume.surface_a = explicit_surfaces[0].0;
+                lab_dirty = true;
+            }
+            let lbl_a = explicit_surfaces
+                .iter()
+                .find(|(i, _)| *i == state.lab3d.volume.surface_a)
+                .map(|(_, l)| l.as_str())
+                .unwrap_or("");
+            ui.horizontal(|ui| {
+                ui.label("S₁:");
+                egui::ComboBox::from_id_salt("vol_s1")
+                    .selected_text(lbl_a)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (i, lbl) in &explicit_surfaces {
+                            if ui
+                                .selectable_value(&mut state.lab3d.volume.surface_a, *i, lbl)
+                                .changed()
+                            {
+                                lab_dirty = true;
+                                gpu_dirty = true;
+                            }
+                        }
+                    });
+            });
+
+            if state.lab3d.volume.between_two {
+                if explicit_surfaces.len() < 2 {
+                    ui.label(
+                        RichText::new("Añade una segunda superficie z = f(x, y).").weak(),
+                    );
+                } else {
+                    if !explicit_surfaces
+                        .iter()
+                        .any(|(i, _)| *i == state.lab3d.volume.surface_b)
+                    {
+                        state.lab3d.volume.surface_b = explicit_surfaces[1].0;
+                        lab_dirty = true;
+                    }
+                    let lbl_b = explicit_surfaces
+                        .iter()
+                        .find(|(i, _)| *i == state.lab3d.volume.surface_b)
+                        .map(|(_, l)| l.as_str())
+                        .unwrap_or("");
+                    ui.horizontal(|ui| {
+                        ui.label("S₂:");
+                        egui::ComboBox::from_id_salt("vol_s2")
+                            .selected_text(lbl_b)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (i, lbl) in &explicit_surfaces {
+                                    if ui
+                                        .selectable_value(
+                                            &mut state.lab3d.volume.surface_b,
+                                            *i,
+                                            lbl,
+                                        )
+                                        .changed()
+                                    {
+                                        lab_dirty = true;
+                                        gpu_dirty = true;
+                                    }
+                                }
+                            });
+                    });
+                }
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("x:").small());
+                if ui
+                    .add(egui::DragValue::new(&mut state.lab3d.volume.x_min).speed(0.1))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .add(egui::DragValue::new(&mut state.lab3d.volume.x_max).speed(0.1))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                ui.label(RichText::new("y:").small());
+                if ui
+                    .add(egui::DragValue::new(&mut state.lab3d.volume.y_min).speed(0.1))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .add(egui::DragValue::new(&mut state.lab3d.volume.y_max).speed(0.1))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+            });
+
+            if ui
+                .checkbox(&mut state.lab3d.volume.show_walls, "Mostrar paredes del volumen")
+                .changed()
+            {
+                lab_dirty = true;
+                gpu_dirty = true;
+            }
+
+            if state.lab3d.volume.signed_value.is_finite() {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.monospace(format!(
+                        "∬ con signo: {:.5}",
+                        state.lab3d.volume.signed_value
+                    ));
+                    ui.monospace(format!(
+                        "Volumen |·|: {:.5}",
+                        state.lab3d.volume.abs_value
+                    ));
+                });
+            }
+        });
+
+    if lab_dirty {
+        state.lab3d.dirty = true;
+    }
+    if gpu_dirty {
+        state.gpu_surfaces_dirty = true;
+    }
+}

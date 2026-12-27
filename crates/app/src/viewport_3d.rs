@@ -57,22 +57,41 @@ pub fn show_viewport_3d(
             state.update_caches_3d();
             if state.gpu_surfaces_dirty {
                 if let (Some(scene_arc), Some(gl)) = (scene, gl_context) {
-                    let uploads: Vec<SurfaceUpload<'_>> = state
-                        .surfaces
-                        .iter()
-                        .filter(|s| s.visible)
-                        .map(|s| SurfaceUpload {
-                            mesh: &s.cached_mesh,
-                            color: [
-                                s.color[0] as f32 / 255.0,
-                                s.color[1] as f32 / 255.0,
-                                s.color[2] as f32 / 255.0,
-                            ],
-                            alpha: s.alpha,
-                        })
-                        .collect();
+                    let isolate =
+                        state.lab3d.intersection.enabled && state.lab3d.intersection.isolate_curve;
+                    let ghost =
+                        state.lab3d.intersection.enabled && state.lab3d.intersection.ghost_surfaces;
+
+                    let mut uploads: Vec<SurfaceUpload<'_>> = Vec::new();
+                    if !isolate {
+                        for s in state.surfaces.iter().filter(|s| s.visible) {
+                            let alpha = if ghost { s.alpha.min(0.28) } else { s.alpha };
+                            uploads.push(SurfaceUpload {
+                                mesh: &s.cached_mesh,
+                                color: [
+                                    s.color[0] as f32 / 255.0,
+                                    s.color[1] as f32 / 255.0,
+                                    s.color[2] as f32 / 255.0,
+                                ],
+                                alpha,
+                                force_solid: false,
+                            });
+                        }
+                    }
+
+                    // Mallas didácticas del Laboratorio 3D (plano tangente, corte, cortinas, volumen)
+                    for (mesh, color, alpha) in &state.lab3d.overlay_meshes {
+                        uploads.push(SurfaceUpload {
+                            mesh,
+                            color: *color,
+                            alpha: *alpha,
+                            force_solid: true,
+                        });
+                    }
+
                     if let Ok(mut guard) = scene_arc.lock() {
                         guard.upload_surfaces(gl, &uploads);
+                        guard.upload_overlay_lines(gl, &state.lab3d.overlay_lines);
                     }
                     state.gpu_surfaces_dirty = false;
                 }

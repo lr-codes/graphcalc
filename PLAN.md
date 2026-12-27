@@ -154,7 +154,7 @@ Herramientas a instalar antes de empezar:
 - [x] **Fase 1 — Núcleo matemático:** Parser, Bytecode VM, `Dual`, integrador 1D y tests unitarios de precisión y rendimiento.
 - [x] **Fase 2 — Visor 2D + `eframe`:** Rejilla adaptativa, curvas $y = f(x)$ y paramétricas, *sliders* dinámicos e integrales de área (Riemann).
 - [x] **Fase 3 — Motor 3D (`glow`):** Cámara orbital, ejes 3D, superficies $z = f(x, y)$ y paramétricas $\vec{r}(u, v)$ con normales exactas.
-- [ ] **Fase 4 — Laboratorio de cálculo multivariable:** Planos de corte para derivadas parciales, plano tangente + gradiente, cortinas de integrales de línea y flujo en superficies.
+- [x] **Fase 4 — Laboratorio de cálculo multivariable:** Planos de corte para derivadas parciales, plano tangente + normal + gradiente, intersección de dos superficies ($S_1 \cap S_2$) con modo aislado e integral de línea + cortina, y volumen bajo/entre superficies ($\iint_D$).
 - [ ] **Fase 5 — Empaquetado Nativo + Web/WASM:** Configurar `trunk`, optimizar tamaño WASM, añadir soporte PWA y publicar en alojamiento estático.
 - [ ] **Fase 6 — Pulido móvil:** Gestos multitáctiles, layout vertical adaptativo y teclado matemático táctil propio.
 - [ ] **Fase 7 — Laboratorio de topología visual (Expansión):** Espacios métricos, identificación de bordes, homotopías, teoría de Morse, nudos y proyección estereográfica.

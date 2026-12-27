@@ -32,6 +32,53 @@ pub struct SurfaceUpload<'a> {
     pub mesh: &'a SurfaceMesh,
     pub color: [f32; 3],
     pub alpha: f32,
+    /// Si es `true`, ignora el `ColorMode3D` global y usa siempre `color` sólido (útil para planos tangentes y cortinas).
+    pub force_solid: bool,
+}
+
+/// Segmento 3D coloreado para curvas de intersección, tangentes y flechas de vectores.
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayLine {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub color: [f32; 4],
+}
+
+/// Añade una flecha 3D (eje + punta de 4 aristas) a la lista de segmentos overlay.
+pub fn push_arrow_3d(out: &mut Vec<OverlayLine>, from: [f32; 3], to: [f32; 3], color: [f32; 4]) {
+    let dir = glam::Vec3::from(to) - glam::Vec3::from(from);
+    let len = dir.length();
+    if len < 1e-5 {
+        return;
+    }
+    out.push(OverlayLine { a: from, b: to, color });
+
+    let fwd = dir / len;
+    let ref_up = if fwd.z.abs() < 0.9 {
+        glam::Vec3::Z
+    } else {
+        glam::Vec3::X
+    };
+    let right = fwd.cross(ref_up).normalize_or_zero();
+    let up = right.cross(fwd).normalize_or_zero();
+
+    let head_len = (len * 0.22).clamp(0.12, 0.35);
+    let head_rad = head_len * 0.42;
+    let base = glam::Vec3::from(to) - fwd * head_len;
+
+    for offset in [
+        right * head_rad,
+        -right * head_rad,
+        up * head_rad,
+        -up * head_rad,
+    ] {
+        let barb = base + offset;
+        out.push(OverlayLine {
+            a: to,
+            b: barb.to_array(),
+            color,
+        });
+    }
 }
 
 #[repr(C)]
@@ -70,6 +117,7 @@ struct GpuMesh {
     scalar_max: f32,
     color: [f32; 3],
     alpha: f32,
+    force_solid: bool,
 }
 
 /// Motor de escena 3D en `glow`.
@@ -82,6 +130,9 @@ pub struct Scene3D {
     grid_vao: glow::VertexArray,
     grid_vbo: glow::Buffer,
     grid_vertex_count: i32,
+    overlay_vao: glow::VertexArray,
+    overlay_vbo: glow::Buffer,
+    overlay_vertex_count: i32,
     surfaces: Vec<GpuMesh>,
 }
 
@@ -97,6 +148,8 @@ impl Scene3D {
             let grid_verts = build_xy_grid_vertices(5, 1.0);
             let (grid_vao, grid_vbo) = upload_line_buffer(gl, &grid_verts)?;
 
+            let (overlay_vao, overlay_vbo) = upload_line_buffer(gl, &[])?;
+
             Ok(Self {
                 surface_program,
                 line_program,
@@ -106,6 +159,9 @@ impl Scene3D {
                 grid_vao,
                 grid_vbo,
                 grid_vertex_count: grid_verts.len() as i32,
+                overlay_vao,
+                overlay_vbo,
+                overlay_vertex_count: 0,
                 surfaces: Vec::new(),
             })
         }
@@ -175,9 +231,29 @@ impl Scene3D {
                     scalar_max: item.mesh.scalar_max,
                     color: item.color,
                     alpha: item.alpha,
+                    force_solid: item.force_solid,
                 });
             }
         }
+    }
+
+    /// Actualiza las líneas 3D de overlays didácticos (intersecciones, tangentes, normal, gradiente).
+    pub fn upload_overlay_lines(&mut self, gl: &glow::Context, lines: &[OverlayLine]) {
+        let mut verts = Vec::with_capacity(lines.len() * 2);
+        for l in lines {
+            verts.push(LineVertex { pos: l.a, color: l.color });
+            verts.push(LineVertex { pos: l.b, color: l.color });
+        }
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.overlay_vbo));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&verts),
+                glow::DYNAMIC_DRAW,
+            );
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+        self.overlay_vertex_count = verts.len() as i32;
     }
 
     /// Renderiza la escena 3D dentro del viewport activo de `egui_glow`.
@@ -221,7 +297,7 @@ impl Scene3D {
             gl.polygon_offset(1.0, 1.0);
             for mesh in &self.surfaces {
                 if mesh.alpha >= 0.995 {
-                    self.draw_surface_mesh(gl, mesh);
+                    self.draw_surface_mesh(gl, mesh, color_mode);
                 }
             }
             gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -258,9 +334,6 @@ impl Scene3D {
                 if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_eye_pos") {
                     gl.uniform_3_f32(Some(&loc), eye.x, eye.y, eye.z);
                 }
-                if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_color_mode") {
-                    gl.uniform_1_i32(Some(&loc), color_mode.as_uniform());
-                }
 
                 for mesh in &self.surfaces {
                     if mesh.alpha < 0.995 {
@@ -269,7 +342,7 @@ impl Scene3D {
                         gl.depth_mask(true);
                         gl.depth_func(glow::LESS);
                         gl.disable(glow::BLEND);
-                        self.draw_surface_mesh(gl, mesh);
+                        self.draw_surface_mesh(gl, mesh, color_mode);
 
                         // Paso B: sombrear únicamente los fragmentos más cercanos con alpha blending
                         gl.color_mask(true, true, true, true);
@@ -277,9 +350,24 @@ impl Scene3D {
                         gl.depth_func(glow::LEQUAL);
                         gl.enable(glow::BLEND);
                         gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-                        self.draw_surface_mesh(gl, mesh);
+                        self.draw_surface_mesh(gl, mesh, color_mode);
                     }
                 }
+            }
+
+            // 4. Líneas 3D de overlays didácticos (intersecciones, tangentes, normal, gradiente)
+            if self.overlay_vertex_count > 0 {
+                gl.use_program(Some(self.line_program));
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.depth_mask(false);
+                gl.depth_func(glow::LEQUAL);
+                if let Some(loc) = gl.get_uniform_location(self.line_program, "u_view_proj") {
+                    gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
+                }
+                gl.bind_vertex_array(Some(self.overlay_vao));
+                gl.draw_arrays(glow::LINES, 0, self.overlay_vertex_count);
+                gl.bind_vertex_array(None);
             }
 
             // Restaurar estado esperado por `egui_glow`
@@ -292,7 +380,15 @@ impl Scene3D {
         }
     }
 
-    unsafe fn draw_surface_mesh(&self, gl: &glow::Context, mesh: &GpuMesh) {
+    unsafe fn draw_surface_mesh(&self, gl: &glow::Context, mesh: &GpuMesh, color_mode: ColorMode3D) {
+        let mode_val = if mesh.force_solid {
+            ColorMode3D::Solid.as_uniform()
+        } else {
+            color_mode.as_uniform()
+        };
+        if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_color_mode") {
+            gl.uniform_1_i32(Some(&loc), mode_val);
+        }
         if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_base_color") {
             gl.uniform_3_f32(Some(&loc), mesh.color[0], mesh.color[1], mesh.color[2]);
         }
@@ -327,6 +423,8 @@ impl Scene3D {
             gl.delete_buffer(self.axes_vbo);
             gl.delete_vertex_array(self.grid_vao);
             gl.delete_buffer(self.grid_vbo);
+            gl.delete_vertex_array(self.overlay_vao);
+            gl.delete_buffer(self.overlay_vbo);
             gl.delete_program(self.surface_program);
             gl.delete_program(self.line_program);
         }

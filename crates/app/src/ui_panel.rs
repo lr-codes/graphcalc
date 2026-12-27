@@ -49,6 +49,8 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
                             show_sliders_section(ui, state);
                             ui.add_space(8.0);
                         }
+                        crate::lab3d::show_lab3d_panel(ui, state);
+                        ui.add_space(8.0);
                         show_3d_render_options(ui, state);
                     }
                 }

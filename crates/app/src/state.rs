@@ -1,5 +1,6 @@
 //! Estado global de la aplicación 2D/3D, gestión de expresiones, sliders y caché con dirty flags.
 
+use crate::lab3d::Lab3DState;
 use math_core::{
     build_riemann_quads, compile, compile_equation, integrate_expr_1d, riemann_expr_1d,
     sample_function_2d, sample_implicit_2d, sample_implicit_3d, sample_parametric_2d,
@@ -433,6 +434,7 @@ pub struct AppState {
     pub sliders: Vec<ParamSlider>,
     pub integral: IntegralConfig,
     pub tangent: TangentConfig,
+    pub lab3d: Lab3DState,
     pub show_grid: bool,
     pub show_axes: bool,
     next_id: usize,
@@ -451,6 +453,7 @@ impl Default for AppState {
             sliders: Vec::new(),
             integral: IntegralConfig::default(),
             tangent: TangentConfig::default(),
+            lab3d: Lab3DState::default(),
             show_grid: true,
             show_axes: true,
             next_id: 1,
@@ -576,6 +579,7 @@ impl AppState {
         }
         self.gpu_surfaces_dirty = true;
         self.integral.dirty = true;
+        self.lab3d.dirty = true;
     }
 
     /// Sincroniza la lista de sliders con los parámetros detectados en curvas 2D y superficies 3D.
@@ -820,9 +824,19 @@ impl AppState {
                 .collect()
         };
 
+        let inter_needed = if self.lab3d.intersection.enabled {
+            Some((
+                self.lab3d.intersection.surface_a,
+                self.lab3d.intersection.surface_b,
+            ))
+        } else {
+            None
+        };
+
         let mut any_rebuilt = false;
-        for surface in &mut self.surfaces {
-            if !surface.visible || !surface.dirty {
+        for (idx, surface) in self.surfaces.iter_mut().enumerate() {
+            let needed_for_inter = inter_needed.is_some_and(|(a, b)| idx == a || idx == b);
+            if (!surface.visible && !needed_for_inter) || !surface.dirty {
                 continue;
             }
             match &surface.kind {
@@ -907,6 +921,11 @@ impl AppState {
         }
 
         if any_rebuilt {
+            self.gpu_surfaces_dirty = true;
+            self.lab3d.dirty = true;
+        }
+        if self.lab3d.dirty {
+            self.lab3d.recompute(&self.surfaces, &self.sliders);
             self.gpu_surfaces_dirty = true;
         }
     }
