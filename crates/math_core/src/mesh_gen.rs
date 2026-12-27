@@ -1,4 +1,4 @@
-//! Generación de geometría 2D (curvas explícitas, paramétricas y particiones de Riemann).
+﻿//! GeneraciÃ³n de geometrÃ­a 2D (curvas explÃ­citas, paramÃ©tricas y particiones de Riemann).
 
 use crate::integrate::RiemannMethod;
 use crate::vm::{CompiledExpr, DualEnv, EvalEnv};
@@ -17,7 +17,7 @@ impl Point2D {
     }
 }
 
-/// Trapecio o rectángulo de Riemann sobre `[x0, x1]` entre `y = 0` y el segmento
+/// Trapecio o rectÃ¡ngulo de Riemann sobre `[x0, x1]` entre `y = 0` y el segmento
 /// superior `(x0, y0_top) -> (x1, y1_top)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RiemannQuad {
@@ -27,8 +27,8 @@ pub struct RiemannQuad {
     pub y1_top: f64,
 }
 
-/// Muestrea `y = f(x)` en `[x_min, x_max]` dividiendo la curva en polilíneas continuas
-/// cuando detecta valores no finitos o saltos bruscos (asíntotas verticales).
+/// Muestrea `y = f(x)` en `[x_min, x_max]` dividiendo la curva en polilÃ­neas continuas
+/// cuando detecta valores no finitos o saltos bruscos (asÃ­ntotas verticales).
 pub fn sample_function_2d(
     expr: &CompiledExpr,
     x_min: f64,
@@ -41,7 +41,7 @@ pub fn sample_function_2d(
         return Vec::new();
     }
 
-    // Límite razonable fuera de pantalla para no dibujar líneas gigantes por asíntotas
+    // LÃ­mite razonable fuera de pantalla para no dibujar lÃ­neas gigantes por asÃ­ntotas
     let y_clip = (y_span.max(1.0)) * 20.0;
     let jump_threshold = (y_span.max(1.0)) * 4.0;
 
@@ -64,7 +64,7 @@ pub fn sample_function_2d(
 
         if let Some(prev) = current.last() {
             let dy = (y - prev.y).abs();
-            // Detectar salto de asíntota (cambio de signo brusco o salto enorme)
+            // Detectar salto de asÃ­ntota (cambio de signo brusco o salto enorme)
             if dy > jump_threshold && (prev.y * y < 0.0 || dy > jump_threshold * 2.5) {
                 if current.len() >= 2 {
                     segments.push(std::mem::take(&mut current));
@@ -84,7 +84,7 @@ pub fn sample_function_2d(
     segments
 }
 
-/// Muestrea una curva paramétrica `(x(t), y(t))` en `[t_min, t_max]`.
+/// Muestrea una curva paramÃ©trica `(x(t), y(t))` en `[t_min, t_max]`.
 pub fn sample_parametric_2d(
     expr_x: &CompiledExpr,
     expr_y: &CompiledExpr,
@@ -126,7 +126,7 @@ pub fn sample_parametric_2d(
     segments
 }
 
-/// Genera los rectángulos o trapecios de Riemann para visualizar la integral en `[a, b]`.
+/// Genera los rectÃ¡ngulos o trapecios de Riemann para visualizar la integral en `[a, b]`.
 pub fn build_riemann_quads(
     expr: &CompiledExpr,
     a: f64,
@@ -180,8 +180,8 @@ pub fn build_riemann_quads(
     quads
 }
 
-/// Vértice 3D con posición, normal exacta (calculada con números duales) y escalar auxiliar
-/// (pendiente `||∇f||` en superficies explícitas o elemento de área `||r_u × r_v||` en paramétricas).
+/// VÃ©rtice 3D con posiciÃ³n, normal exacta (calculada con nÃºmeros duales) y escalar auxiliar
+/// (pendiente `||âˆ‡f||` en superficies explÃ­citas o elemento de Ã¡rea `||r_u Ã— r_v||` en paramÃ©tricas).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex3D {
@@ -200,8 +200,8 @@ pub struct SurfaceMesh {
     pub scalar_max: f32,
 }
 
-/// Genera una malla 3D para una superficie explícita `z = f(x, y)` con normales exactas
-/// mediante diferenciación automática: `n = normalize(-∂f/∂x, -∂f/∂y, 1)`.
+/// Genera una malla 3D para una superficie explÃ­cita `z = f(x, y)` con normales exactas
+/// mediante diferenciaciÃ³n automÃ¡tica: `n = normalize(-âˆ‚f/âˆ‚x, -âˆ‚f/âˆ‚y, 1)`.
 pub fn sample_surface_explicit(
     expr: &CompiledExpr,
     x_min: f64,
@@ -297,8 +297,9 @@ pub fn sample_surface_explicit(
     }
 }
 
-/// Genera una malla 3D para una superficie paramétrica `r(u, v) = (x(u,v), y(u,v), z(u,v))`
-/// con normales exactas `n = normalize(r_u × r_v)` calculadas con números duales.
+
+/// Genera una malla 3D para una superficie paramÃ©trica `r(u, v) = (x(u,v), y(u,v), z(u,v))`
+/// con normales exactas `n = normalize(r_u Ã— r_v)` calculadas con nÃºmeros duales.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_surface_parametric(
     expr_x: &CompiledExpr,
@@ -351,7 +352,7 @@ pub fn sample_surface_parametric(
             let zv = expr_z.eval_dual(&dv_env_z);
 
             if xu.val.is_finite() && yu.val.is_finite() && zu.val.is_finite() {
-                // r_u × r_v
+                // r_u Ã— r_v
                 let cx = yu.der * zv.der - zu.der * yv.der;
                 let cy = zu.der * xv.der - xu.der * zv.der;
                 let cz = xu.der * yv.der - yu.der * xv.der;
@@ -419,6 +420,329 @@ pub fn sample_surface_parametric(
     }
 }
 
+/// Muestrea una curva implÃ­cita 2D `F(x, y) = 0` mediante *Marching Squares*.
+/// Devuelve segmentos de lÃ­nea `[p0, p1]` listos para dibujar.
+pub fn sample_implicit_2d(
+    expr: &CompiledExpr,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    nx: usize,
+    ny: usize,
+    params: &[f64],
+) -> Vec<Vec<Point2D>> {
+    if nx < 2 || ny < 2 || x_max <= x_min || y_max <= y_min {
+        return Vec::new();
+    }
+
+    let dx = (x_max - x_min) / (nx as f64);
+    let dy = (y_max - y_min) / (ny as f64);
+    let cols = nx + 1;
+    let rows = ny + 1;
+    let mut vals = vec![0.0_f64; cols * rows];
+
+    for iy in 0..rows {
+        let y = y_min + (iy as f64) * dy;
+        for ix in 0..cols {
+            let x = x_min + (ix as f64) * dx;
+            vals[iy * cols + ix] = expr.eval(&EvalEnv::xy(x, y).with_params(params));
+        }
+    }
+
+    let interp = |p0: (f64, f64), v0: f64, p1: (f64, f64), v1: f64| -> Point2D {
+        let denom = v1 - v0;
+        let t = if denom.abs() > 1e-12 {
+            (-v0 / denom).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        Point2D::new(p0.0 + t * (p1.0 - p0.0), p0.1 + t * (p1.1 - p0.1))
+    };
+
+    let mut segments = Vec::new();
+    for iy in 0..ny {
+        let y0 = y_min + (iy as f64) * dy;
+        let y1 = y0 + dy;
+        for ix in 0..nx {
+            let x0 = x_min + (ix as f64) * dx;
+            let x1 = x0 + dx;
+
+            let v00 = vals[iy * cols + ix];
+            let v10 = vals[iy * cols + ix + 1];
+            let v11 = vals[(iy + 1) * cols + ix + 1];
+            let v01 = vals[(iy + 1) * cols + ix];
+
+            if !v00.is_finite() || !v10.is_finite() || !v11.is_finite() || !v01.is_finite() {
+                continue;
+            }
+
+            let mut pts = [Point2D::new(0.0, 0.0); 4];
+            let mut count = 0usize;
+
+            if (v00 >= 0.0) != (v10 >= 0.0) {
+                pts[count] = interp((x0, y0), v00, (x1, y0), v10);
+                count += 1;
+            }
+            if (v10 >= 0.0) != (v11 >= 0.0) {
+                pts[count] = interp((x1, y0), v10, (x1, y1), v11);
+                count += 1;
+            }
+            if (v11 >= 0.0) != (v01 >= 0.0) {
+                pts[count] = interp((x1, y1), v11, (x0, y1), v01);
+                count += 1;
+            }
+            if (v01 >= 0.0) != (v00 >= 0.0) {
+                pts[count] = interp((x0, y1), v01, (x0, y0), v00);
+                count += 1;
+            }
+
+            if count == 2 {
+                segments.push(vec![pts[0], pts[1]]);
+            } else if count == 4 {
+                segments.push(vec![pts[0], pts[1]]);
+                segments.push(vec![pts[2], pts[3]]);
+            }
+        }
+    }
+
+    segments
+}
+
+/// Extrae la isosuperficie implÃ­cita `F(x, y, z) = 0` mediante *Marching Tetrahedra*
+/// (6 tetraedros por celda cÃºbica) con normales exactas `n = normalize(âˆ‡F)` vÃ­a nÃºmeros duales.
+#[allow(clippy::too_many_arguments)]
+pub fn sample_implicit_3d(
+    expr: &CompiledExpr,
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+    z_min_dom: f64,
+    z_max_dom: f64,
+    res: usize,
+    params: &[f64],
+) -> SurfaceMesh {
+    let n = res.clamp(8, 52);
+    if x_max <= x_min || y_max <= y_min || z_max_dom <= z_min_dom {
+        return SurfaceMesh::default();
+    }
+
+    let side = n + 1;
+    let dx = (x_max - x_min) / (n as f64);
+    let dy = (y_max - y_min) / (n as f64);
+    let dz = (z_max_dom - z_min_dom) / (n as f64);
+
+    let mut field = vec![0.0_f64; side * side * side];
+    let grid_idx = |ix: usize, iy: usize, iz: usize| (iz * side + iy) * side + ix;
+
+    for iz in 0..side {
+        let z = z_min_dom + (iz as f64) * dz;
+        for iy in 0..side {
+            let y = y_min + (iy as f64) * dy;
+            for ix in 0..side {
+                let x = x_min + (ix as f64) * dx;
+                field[grid_idx(ix, iy, iz)] =
+                    expr.eval(&EvalEnv::xyz(x, y, z).with_params(params));
+            }
+        }
+    }
+
+    // 6 tetraedros que particionan el cubo unitario sin grietas (diagonal principal 0-6)
+    const TETS: [[usize; 4]; 6] = [
+        [0, 5, 1, 6],
+        [0, 1, 2, 6],
+        [0, 2, 3, 6],
+        [0, 3, 7, 6],
+        [0, 7, 4, 6],
+        [0, 4, 5, 6],
+    ];
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let mut z_min = f32::INFINITY;
+    let mut z_max = f32::NEG_INFINITY;
+    let mut scalar_max = 0.0_f32;
+
+    let mut push_tri = |p0: [f64; 3], p1: [f64; 3], p2: [f64; 3]| {
+        let mut verts = [Vertex3D {
+            pos: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            scalar: 0.0,
+        }; 3];
+        let mut avg_n = [0.0_f64; 3];
+
+        for (k, p) in [p0, p1, p2].iter().enumerate() {
+            let (_, fx, fy, fz) = expr.gradient_3d(p[0], p[1], p[2], params);
+            let grad_len = (fx * fx + fy * fy + fz * fz).sqrt();
+            let normal = if grad_len.is_finite() && grad_len > 1e-10 {
+                [fx / grad_len, fy / grad_len, fz / grad_len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            avg_n[0] += normal[0];
+            avg_n[1] += normal[1];
+            avg_n[2] += normal[2];
+
+            let zf = p[2] as f32;
+            let sf = if grad_len.is_finite() {
+                (grad_len as f32).min(50.0)
+            } else {
+                0.0
+            };
+            z_min = z_min.min(zf);
+            z_max = z_max.max(zf);
+            scalar_max = scalar_max.max(sf);
+
+            verts[k] = Vertex3D {
+                pos: [p[0] as f32, p[1] as f32, zf],
+                normal: [normal[0] as f32, normal[1] as f32, normal[2] as f32],
+                scalar: sf,
+            };
+        }
+
+        // Orientar el triÃ¡ngulo coherentemente con el gradiente para gl_FrontFacing consistente
+        let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+        let cross = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let dot = cross[0] * avg_n[0] + cross[1] * avg_n[1] + cross[2] * avg_n[2];
+
+        let base = vertices.len() as u32;
+        vertices.extend_from_slice(&verts);
+        if dot >= 0.0 {
+            indices.push(base);
+            indices.push(base + 1);
+            indices.push(base + 2);
+        } else {
+            indices.push(base);
+            indices.push(base + 2);
+            indices.push(base + 1);
+        }
+    };
+
+    let interp_edge = |a: [f64; 3], va: f64, b: [f64; 3], vb: f64| -> [f64; 3] {
+        let denom = vb - va;
+        let t = if denom.abs() > 1e-12 {
+            (-va / denom).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        [
+            a[0] + t * (b[0] - a[0]),
+            a[1] + t * (b[1] - a[1]),
+            a[2] + t * (b[2] - a[2]),
+        ]
+    };
+
+    for iz in 0..n {
+        let z0 = z_min_dom + (iz as f64) * dz;
+        let z1 = z0 + dz;
+        for iy in 0..n {
+            let y0 = y_min + (iy as f64) * dy;
+            let y1 = y0 + dy;
+            for ix in 0..n {
+                let x0 = x_min + (ix as f64) * dx;
+                let x1 = x0 + dx;
+
+                let cv = [
+                    field[grid_idx(ix, iy, iz)],
+                    field[grid_idx(ix + 1, iy, iz)],
+                    field[grid_idx(ix + 1, iy + 1, iz)],
+                    field[grid_idx(ix, iy + 1, iz)],
+                    field[grid_idx(ix, iy, iz + 1)],
+                    field[grid_idx(ix + 1, iy, iz + 1)],
+                    field[grid_idx(ix + 1, iy + 1, iz + 1)],
+                    field[grid_idx(ix, iy + 1, iz + 1)],
+                ];
+
+                if !cv.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let all_pos = cv.iter().all(|&v| v > 0.0);
+                let all_neg = cv.iter().all(|&v| v < 0.0);
+                if all_pos || all_neg {
+                    continue;
+                }
+
+                let cp = [
+                    [x0, y0, z0],
+                    [x1, y0, z0],
+                    [x1, y1, z0],
+                    [x0, y1, z0],
+                    [x0, y0, z1],
+                    [x1, y0, z1],
+                    [x1, y1, z1],
+                    [x0, y1, z1],
+                ];
+
+                for tet in TETS {
+                    let mut inside = [0usize; 4];
+                    let mut outside = [0usize; 4];
+                    let mut n_in = 0usize;
+                    let mut n_out = 0usize;
+
+                    for &vi in &tet {
+                        if cv[vi] < 0.0 {
+                            inside[n_in] = vi;
+                            n_in += 1;
+                        } else {
+                            outside[n_out] = vi;
+                            n_out += 1;
+                        }
+                    }
+
+                    match n_in {
+                        1 => {
+                            let i0 = inside[0];
+                            let p0 = interp_edge(cp[i0], cv[i0], cp[outside[0]], cv[outside[0]]);
+                            let p1 = interp_edge(cp[i0], cv[i0], cp[outside[1]], cv[outside[1]]);
+                            let p2 = interp_edge(cp[i0], cv[i0], cp[outside[2]], cv[outside[2]]);
+                            push_tri(p0, p1, p2);
+                        }
+                        3 => {
+                            let o0 = outside[0];
+                            let p0 = interp_edge(cp[o0], cv[o0], cp[inside[0]], cv[inside[0]]);
+                            let p1 = interp_edge(cp[o0], cv[o0], cp[inside[1]], cv[inside[1]]);
+                            let p2 = interp_edge(cp[o0], cv[o0], cp[inside[2]], cv[inside[2]]);
+                            push_tri(p0, p1, p2);
+                        }
+                        2 => {
+                            let i0 = inside[0];
+                            let i1 = inside[1];
+                            let o0 = outside[0];
+                            let o1 = outside[1];
+                            let p00 = interp_edge(cp[i0], cv[i0], cp[o0], cv[o0]);
+                            let p01 = interp_edge(cp[i0], cv[i0], cp[o1], cv[o1]);
+                            let p10 = interp_edge(cp[i1], cv[i1], cp[o0], cv[o0]);
+                            let p11 = interp_edge(cp[i1], cv[i1], cp[o1], cv[o1]);
+                            push_tri(p00, p01, p11);
+                            push_tri(p00, p11, p10);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    if !z_min.is_finite() {
+        z_min = -1.0;
+        z_max = 1.0;
+    }
+
+    SurfaceMesh {
+        vertices,
+        indices,
+        z_min,
+        z_max,
+        scalar_max: scalar_max.max(1e-3),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,7 +789,7 @@ mod tests {
         let mesh = sample_surface_explicit(&expr, 0.0, 2.0, -1.0, 1.0, 3, 3, &[]);
         assert_eq!(mesh.vertices.len(), 9);
         assert_eq!(mesh.indices.len(), 24);
-        // índice central (ix=1, iy=1) => x=1, y=0
+        // Ã­ndice central (ix=1, iy=1) => x=1, y=0
         let v = mesh.vertices[4];
         let inv_len = 1.0 / 5.0_f32.sqrt();
         assert!((v.pos[2] - 1.0).abs() < 1e-5);
@@ -502,6 +826,34 @@ mod tests {
                 v.pos,
                 v.normal
             );
+        }
+    }
+
+    #[test]
+    fn implicit_3d_cone_and_sphere_extract_mesh() {
+        let cone = crate::compile_equation("x^2 + y^2 = z^2").unwrap();
+        let mesh = sample_implicit_3d(&cone, -2.0, 2.0, -2.0, 2.0, -2.0, 2.0, 16, &[]);
+        assert!(!mesh.indices.is_empty(), "el cono implícito debe generar triángulos");
+
+        let sphere = crate::compile_equation("x^2 + y^2 + z^2 = 1").unwrap();
+        let smesh = sample_implicit_3d(&sphere, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, 16, &[]);
+        assert!(!smesh.indices.is_empty());
+        for v in &smesh.vertices {
+            let r = (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]).sqrt();
+            assert!((r - 1.0).abs() < 0.08, "vértice fuera de la esfera unidad: r={r}");
+        }
+    }
+
+    #[test]
+    fn implicit_2d_circle_extracts_segments() {
+        let circle = crate::compile_equation("x^2 + y^2 = 4").unwrap();
+        let segs = sample_implicit_2d(&circle, -3.0, 3.0, -3.0, 3.0, 40, 40, &[]);
+        assert!(segs.len() > 40);
+        for seg in &segs {
+            for p in seg {
+                let r = (p.x * p.x + p.y * p.y).sqrt();
+                assert!((r - 2.0).abs() < 0.08, "punto fuera del círculo r=2: r={r}");
+            }
         }
     }
 }

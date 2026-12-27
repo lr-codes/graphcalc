@@ -13,8 +13,9 @@ pub use integrate::{
     riemann_sum, simpson, RiemannMethod,
 };
 pub use mesh_gen::{
-    build_riemann_quads, sample_function_2d, sample_parametric_2d, sample_surface_explicit,
-    sample_surface_parametric, Point2D, RiemannQuad, SurfaceMesh, Vertex3D,
+    build_riemann_quads, sample_function_2d, sample_implicit_2d, sample_implicit_3d,
+    sample_parametric_2d, sample_surface_explicit, sample_surface_parametric, Point2D, RiemannQuad,
+    SurfaceMesh, Vertex3D,
 };
 pub use parser::{parse, BinOp, Expr, Func, ParseError, UnaryOp, Var};
 pub use vm::{CompiledExpr, DualEnv, EvalEnv, Op};
@@ -22,4 +23,21 @@ pub use vm::{CompiledExpr, DualEnv, EvalEnv, Op};
 /// Atajo para parsear y compilar una expresión matemática a bytecode.
 pub fn compile(input: &str) -> Result<CompiledExpr, ParseError> {
     CompiledExpr::compile(input)
+}
+
+/// Compila una ecuación `LHS = RHS` como `LHS - (RHS)` (para curvas/superficies implícitas `F = 0`),
+/// o una expresión normal si no contiene `=`.
+pub fn compile_equation(input: &str) -> Result<CompiledExpr, ParseError> {
+    if let Some((lhs, rhs)) = input.split_once('=') {
+        if rhs.contains('=') {
+            return Err(ParseError {
+                message: "solo se permite un símbolo '=' por ecuación".to_string(),
+                position: lhs.len() + 1,
+            });
+        }
+        let combined = format!("({lhs}) - ({rhs})");
+        CompiledExpr::compile(&combined)
+    } else {
+        CompiledExpr::compile(input)
+    }
 }

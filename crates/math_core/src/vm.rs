@@ -64,6 +64,19 @@ impl<'a> EvalEnv<'a> {
     }
 
     #[inline]
+    pub const fn xyz(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x,
+            y,
+            z,
+            t: 0.0,
+            u: 0.0,
+            v: 0.0,
+            params: &[],
+        }
+    }
+
+    #[inline]
     pub const fn t(t: f64) -> Self {
         Self {
             x: 0.0,
@@ -156,6 +169,48 @@ impl<'a> DualEnv<'a> {
             x: Dual::constant(x),
             y: Dual::variable(y),
             z: Dual::constant(0.0),
+            t: Dual::constant(0.0),
+            u: Dual::constant(0.0),
+            v: Dual::constant(0.0),
+            params: &[],
+        }
+    }
+
+    /// Deriva parcialmente respecto a `x` en `(x, y, z)`.
+    #[inline]
+    pub const fn dx_xyz(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x: Dual::variable(x),
+            y: Dual::constant(y),
+            z: Dual::constant(z),
+            t: Dual::constant(0.0),
+            u: Dual::constant(0.0),
+            v: Dual::constant(0.0),
+            params: &[],
+        }
+    }
+
+    /// Deriva parcialmente respecto a `y` en `(x, y, z)`.
+    #[inline]
+    pub const fn dy_xyz(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x: Dual::constant(x),
+            y: Dual::variable(y),
+            z: Dual::constant(z),
+            t: Dual::constant(0.0),
+            u: Dual::constant(0.0),
+            v: Dual::constant(0.0),
+            params: &[],
+        }
+    }
+
+    /// Deriva parcialmente respecto a `z` en `(x, y, z)`.
+    #[inline]
+    pub const fn dz_xyz(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x: Dual::constant(x),
+            y: Dual::constant(y),
+            z: Dual::variable(z),
             t: Dual::constant(0.0),
             u: Dual::constant(0.0),
             v: Dual::constant(0.0),
@@ -314,6 +369,20 @@ impl CompiledExpr {
         let dx = self.eval_dual(&DualEnv::dx_xy(x, y).with_params(params));
         let dy = self.eval_dual(&DualEnv::dy_xy(x, y).with_params(params));
         (dx.val, dx.der, dy.der)
+    }
+
+    /// Atajo para obtener `(F(x, y, z), ∂F/∂x, ∂F/∂y, ∂F/∂z)`.
+    #[inline]
+    pub fn gradient_3d(&self, x: f64, y: f64, z: f64, params: &[f64]) -> (f64, f64, f64, f64) {
+        let dx = self.eval_dual(&DualEnv::dx_xyz(x, y, z).with_params(params));
+        let dy = self.eval_dual(&DualEnv::dy_xyz(x, y, z).with_params(params));
+        let dz = self.eval_dual(&DualEnv::dz_xyz(x, y, z).with_params(params));
+        (dx.val, dx.der, dy.der, dz.der)
+    }
+
+    /// Comprueba si el bytecode referencia la variable `var`.
+    pub fn uses_var(&self, var: Var) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::LoadVar(v) if *v == var))
     }
 }
 

@@ -89,13 +89,18 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.painter().circle_filled(rect.center(), 5.0, color);
 
                     let title = match curve.kind {
-                        CurveKind::Explicit { .. } => format!("y = f{}(x)", curve.id),
+                        CurveKind::Explicit {
+                            is_implicit: true, ..
+                        } => format!("F{}(x, y) = 0", curve.id),
+                        CurveKind::Explicit {
+                            is_implicit: false, ..
+                        } => format!("y = f{}(x)", curve.id),
                         CurveKind::Parametric { .. } => format!("C{}(t)", curve.id),
                     };
                     ui.label(RichText::new(title).small().weak());
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").on_hover_text("Eliminar").clicked() {
+                        if ui.small_button("x").on_hover_text("Eliminar").clicked() {
                             to_remove = Some(idx);
                         }
                     });
@@ -224,7 +229,10 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                     "2 * cos(v)",
                 );
             }
-            if ui.small_button("+ z=f(x,y)").clicked() {
+            if ui.small_button("+ F=0").on_hover_text("Superficie implícita F(x,y,z)=0").clicked() {
+                state.add_explicit_surface("x^2 + y^2 = z^2");
+            }
+            if ui.small_button("+ z=f").on_hover_text("Superficie explícita z=f(x,y)").clicked() {
                 state.add_explicit_surface("0.15 * (x^2 - y^2)");
             }
         });
@@ -252,13 +260,18 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.painter().circle_filled(rect.center(), 5.0, color);
 
                     let title = match surface.kind {
-                        SurfaceKind::Explicit { .. } => format!("z = S{}(x, y)", surface.id),
+                        SurfaceKind::Explicit {
+                            is_implicit: true, ..
+                        } => format!("F{}(x, y, z) = 0", surface.id),
+                        SurfaceKind::Explicit {
+                            is_implicit: false, ..
+                        } => format!("z = S{}(x, y)", surface.id),
                         SurfaceKind::Parametric { .. } => format!("r{}(u, v)", surface.id),
                     };
                     ui.label(RichText::new(title).small().weak());
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").on_hover_text("Eliminar").clicked() {
+                        if ui.small_button("x").on_hover_text("Eliminar").clicked() {
                             to_remove = Some(idx);
                         }
                     });
@@ -268,10 +281,13 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                 match &mut surface.kind {
                     SurfaceKind::Explicit {
                         expr_text,
+                        is_implicit,
                         x_min,
                         x_max,
                         y_min,
                         y_max,
+                        z_min,
+                        z_max,
                         resolution,
                         ..
                     } => {
@@ -280,7 +296,7 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                                 egui::TextEdit::singleline(expr_text)
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace)
-                                    .hint_text("ej. sin(x) * cos(y)"),
+                                    .hint_text("ej. sin(x)*cos(y) o x^2+y^2=z^2"),
                             )
                             .changed()
                         {
@@ -302,7 +318,22 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                                 surface.dirty = true;
                             }
                         });
-                        if ui
+                        if *is_implicit {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("z:").small());
+                                if ui.add(egui::DragValue::new(z_min).speed(0.1)).changed() {
+                                    surface.dirty = true;
+                                }
+                                if ui.add(egui::DragValue::new(z_max).speed(0.1)).changed() {
+                                    surface.dirty = true;
+                                }
+                            });
+                            let mut r = (*resolution).clamp(12, 44);
+                            if ui.add(egui::Slider::new(&mut r, 12..=44).text("Vóxeles")).changed() {
+                                *resolution = r;
+                                surface.dirty = true;
+                            }
+                        } else if ui
                             .add(egui::Slider::new(resolution, 16..=120).text("Malla"))
                             .changed()
                         {
@@ -506,7 +537,7 @@ fn show_integral_section(ui: &mut egui::Ui, state: &mut AppState) {
                 .curves
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| matches!(c.kind, CurveKind::Explicit { .. }))
+                .filter(|(_, c)| matches!(c.kind, CurveKind::Explicit { is_implicit: false, .. }))
                 .map(|(i, c)| (i, c.label()))
                 .collect();
 
@@ -631,7 +662,7 @@ fn show_tangent_section(ui: &mut egui::Ui, state: &mut AppState) {
                 .curves
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| matches!(c.kind, CurveKind::Explicit { .. }))
+                .filter(|(_, c)| matches!(c.kind, CurveKind::Explicit { is_implicit: false, .. }))
                 .map(|(i, c)| (i, c.label()))
                 .collect();
 

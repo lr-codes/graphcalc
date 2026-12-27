@@ -1,9 +1,10 @@
 //! Estado global de la aplicación 2D/3D, gestión de expresiones, sliders y caché con dirty flags.
 
 use math_core::{
-    build_riemann_quads, compile, integrate_expr_1d, riemann_expr_1d, sample_function_2d,
-    sample_parametric_2d, sample_surface_explicit, sample_surface_parametric, CompiledExpr,
-    Point2D, RiemannMethod, RiemannQuad, SurfaceMesh,
+    build_riemann_quads, compile, compile_equation, integrate_expr_1d, riemann_expr_1d,
+    sample_function_2d, sample_implicit_2d, sample_implicit_3d, sample_parametric_2d,
+    sample_surface_explicit, sample_surface_parametric, CompiledExpr, Point2D, RiemannMethod,
+    RiemannQuad, SurfaceMesh, Var,
 };
 use renderer::{Camera2D, Camera3D, ColorMode3D};
 
@@ -29,6 +30,7 @@ pub enum ViewMode {
 pub enum CurveKind {
     Explicit {
         expr_text: String,
+        is_implicit: bool,
         compiled: Result<CompiledExpr, String>,
     },
     Parametric {
@@ -49,23 +51,46 @@ pub struct CurveEntry {
     pub kind: CurveKind,
     pub cached_segments: Vec<Vec<Point2D>>,
     pub cached_domain: (f64, f64),
+    pub cached_domain_y: (f64, f64),
     pub dirty: bool,
+}
+
+fn compile_curve_2d(text: &str) -> (bool, Result<CompiledExpr, String>) {
+    if let Some((lhs, rhs)) = text.split_once('=') {
+        if lhs.trim().eq_ignore_ascii_case("y") && !rhs.contains('=') {
+            if let Ok(expr) = compile(rhs) {
+                if !expr.uses_var(Var::Y) {
+                    return (false, Ok(expr));
+                }
+            }
+        }
+        return (true, compile_equation(text).map_err(|e| e.to_string()));
+    }
+    match compile(text) {
+        Ok(expr) => {
+            let is_imp = expr.uses_var(Var::Y);
+            (is_imp, Ok(expr))
+        }
+        Err(e) => (false, Err(e.to_string())),
+    }
 }
 
 impl CurveEntry {
     pub fn new_explicit(id: usize, expr_text: impl Into<String>, color: [u8; 3]) -> Self {
         let text = expr_text.into();
-        let compiled = compile(&text).map_err(|e| e.to_string());
+        let (is_implicit, compiled) = compile_curve_2d(&text);
         Self {
             id,
             visible: true,
             color,
             kind: CurveKind::Explicit {
                 expr_text: text,
+                is_implicit,
                 compiled,
             },
             cached_segments: Vec::new(),
             cached_domain: (f64::NAN, f64::NAN),
+            cached_domain_y: (f64::NAN, f64::NAN),
             dirty: true,
         }
     }
@@ -96,6 +121,7 @@ impl CurveEntry {
             },
             cached_segments: Vec::new(),
             cached_domain: (f64::NAN, f64::NAN),
+            cached_domain_y: (f64::NAN, f64::NAN),
             dirty: true,
         }
     }
@@ -104,9 +130,12 @@ impl CurveEntry {
         match &mut self.kind {
             CurveKind::Explicit {
                 expr_text,
+                is_implicit,
                 compiled,
             } => {
-                *compiled = compile(expr_text).map_err(|e| e.to_string());
+                let (imp, res) = compile_curve_2d(expr_text);
+                *is_implicit = imp;
+                *compiled = res;
             }
             CurveKind::Parametric {
                 x_text,
@@ -124,7 +153,17 @@ impl CurveEntry {
 
     pub fn label(&self) -> String {
         match &self.kind {
-            CurveKind::Explicit { expr_text, .. } => format!("f{}(x) = {expr_text}", self.id),
+            CurveKind::Explicit {
+                expr_text,
+                is_implicit,
+                ..
+            } => {
+                if *is_implicit {
+                    format!("F{}: {expr_text}", self.id)
+                } else {
+                    format!("f{}(x) = {expr_text}", self.id)
+                }
+            }
             CurveKind::Parametric { x_text, y_text, .. } => {
                 format!("C{}(t) = ({x_text}, {y_text})", self.id)
             }
@@ -134,7 +173,9 @@ impl CurveEntry {
     pub fn explicit_compiled(&self) -> Option<&CompiledExpr> {
         match &self.kind {
             CurveKind::Explicit {
-                compiled: Ok(expr), ..
+                is_implicit: false,
+                compiled: Ok(expr),
+                ..
             } => Some(expr),
             _ => None,
         }
@@ -145,10 +186,13 @@ impl CurveEntry {
 pub enum SurfaceKind {
     Explicit {
         expr_text: String,
+        is_implicit: bool,
         x_min: f64,
         x_max: f64,
         y_min: f64,
         y_max: f64,
+        z_min: f64,
+        z_max: f64,
         resolution: usize,
         compiled: Result<CompiledExpr, String>,
     },
@@ -167,6 +211,26 @@ pub enum SurfaceKind {
     },
 }
 
+fn compile_surface_3d(text: &str) -> (bool, Result<CompiledExpr, String>) {
+    if let Some((lhs, rhs)) = text.split_once('=') {
+        if lhs.trim().eq_ignore_ascii_case("z") && !rhs.contains('=') {
+            if let Ok(expr) = compile(rhs) {
+                if !expr.uses_var(Var::Z) {
+                    return (false, Ok(expr));
+                }
+            }
+        }
+        return (true, compile_equation(text).map_err(|e| e.to_string()));
+    }
+    match compile(text) {
+        Ok(expr) => {
+            let is_imp = expr.uses_var(Var::Z);
+            (is_imp, Ok(expr))
+        }
+        Err(e) => (false, Err(e.to_string())),
+    }
+}
+
 /// Superficie 3D registrada con caché de malla y flag de recálculo.
 pub struct SurfaceEntry {
     pub id: usize,
@@ -181,7 +245,7 @@ pub struct SurfaceEntry {
 impl SurfaceEntry {
     pub fn new_explicit(id: usize, expr_text: impl Into<String>, color: [u8; 3]) -> Self {
         let text = expr_text.into();
-        let compiled = compile(&text).map_err(|e| e.to_string());
+        let (is_implicit, compiled) = compile_surface_3d(&text);
         Self {
             id,
             visible: true,
@@ -189,11 +253,14 @@ impl SurfaceEntry {
             alpha: 1.0,
             kind: SurfaceKind::Explicit {
                 expr_text: text,
+                is_implicit,
                 x_min: -4.0,
                 x_max: 4.0,
                 y_min: -4.0,
                 y_max: 4.0,
-                resolution: 64,
+                z_min: -4.0,
+                z_max: 4.0,
+                resolution: if is_implicit { 34 } else { 64 },
                 compiled,
             },
             cached_mesh: SurfaceMesh::default(),
@@ -246,10 +313,18 @@ impl SurfaceEntry {
         match &mut self.kind {
             SurfaceKind::Explicit {
                 expr_text,
+                is_implicit,
+                resolution,
                 compiled,
                 ..
             } => {
-                *compiled = compile(expr_text).map_err(|e| e.to_string());
+                let was_implicit = *is_implicit;
+                let (imp, res) = compile_surface_3d(expr_text);
+                *is_implicit = imp;
+                *compiled = res;
+                if imp && !was_implicit && *resolution > 40 {
+                    *resolution = 34;
+                }
             }
             SurfaceKind::Parametric {
                 x_text,
@@ -605,9 +680,11 @@ impl AppState {
         &mut self,
         x_min: f64,
         x_max: f64,
-        y_span: f64,
+        y_min: f64,
+        y_max: f64,
         viewport_width_px: f64,
     ) {
+        let y_span = (y_max - y_min).abs();
         let samples = ((viewport_width_px * 1.5) as usize).clamp(300, 2400);
         let sliders_snapshot: Vec<(String, f64)> = self
             .sliders
@@ -633,21 +710,36 @@ impl AppState {
                 continue;
             }
             match &curve.kind {
-                CurveKind::Explicit { compiled, .. } => {
+                CurveKind::Explicit {
+                    is_implicit,
+                    compiled,
+                    ..
+                } => {
                     let domain_changed = (curve.cached_domain.0 - x_min).abs()
                         > (x_max - x_min) * 1e-4
                         || (curve.cached_domain.1 - x_max).abs() > (x_max - x_min) * 1e-4
-                        || !curve.cached_domain.0.is_finite();
+                        || !curve.cached_domain.0.is_finite()
+                        || (*is_implicit
+                            && ((curve.cached_domain_y.0 - y_min).abs() > y_span * 1e-4
+                                || (curve.cached_domain_y.1 - y_max).abs() > y_span * 1e-4
+                                || !curve.cached_domain_y.0.is_finite()));
 
                     if curve.dirty || domain_changed {
                         if let Ok(expr) = compiled {
                             let params = resolve_params(expr);
-                            curve.cached_segments =
-                                sample_function_2d(expr, x_min, x_max, samples, y_span, &params);
+                            if *is_implicit {
+                                curve.cached_segments = sample_implicit_2d(
+                                    expr, x_min, x_max, y_min, y_max, 140, 100, &params,
+                                );
+                            } else {
+                                curve.cached_segments =
+                                    sample_function_2d(expr, x_min, x_max, samples, y_span, &params);
+                            }
                         } else {
                             curve.cached_segments.clear();
                         }
                         curve.cached_domain = (x_min, x_max);
+                        curve.cached_domain_y = (y_min, y_max);
                         curve.dirty = false;
                     }
                 }
@@ -735,26 +827,43 @@ impl AppState {
             }
             match &surface.kind {
                 SurfaceKind::Explicit {
+                    is_implicit,
                     x_min,
                     x_max,
                     y_min,
                     y_max,
+                    z_min,
+                    z_max,
                     resolution,
                     compiled,
                     ..
                 } => {
                     if let Ok(expr) = compiled {
                         let params = resolve_params(expr);
-                        surface.cached_mesh = sample_surface_explicit(
-                            expr,
-                            *x_min,
-                            *x_max,
-                            *y_min,
-                            *y_max,
-                            *resolution,
-                            *resolution,
-                            &params,
-                        );
+                        if *is_implicit {
+                            surface.cached_mesh = sample_implicit_3d(
+                                expr,
+                                *x_min,
+                                *x_max,
+                                *y_min,
+                                *y_max,
+                                *z_min,
+                                *z_max,
+                                (*resolution).min(44),
+                                &params,
+                            );
+                        } else {
+                            surface.cached_mesh = sample_surface_explicit(
+                                expr,
+                                *x_min,
+                                *x_max,
+                                *y_min,
+                                *y_max,
+                                *resolution,
+                                *resolution,
+                                &params,
+                            );
+                        }
                     } else {
                         surface.cached_mesh = SurfaceMesh::default();
                     }

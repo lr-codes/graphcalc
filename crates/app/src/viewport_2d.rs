@@ -53,8 +53,7 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
 
             // 2. Actualizar cachés bajo demanda según dominio visible
             let (world_min, world_max) = state.camera_2d.visible_world_bounds(vp_size);
-            let y_span = (world_max.y - world_min.y).abs();
-            state.update_caches_2d(world_min.x, world_max.x, y_span, vp_size.x);
+            state.update_caches_2d(world_min.x, world_max.x, world_min.y, world_max.y, vp_size.x);
 
             // 3. Dibujo en Painter con recorte al viewport
             let painter = ui.painter_at(rect);
