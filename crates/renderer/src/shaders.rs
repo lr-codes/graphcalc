@@ -76,14 +76,16 @@ void main() {
     }
 
     vec3 view_dir = normalize(u_eye_pos - v_world_pos);
-    vec3 light_dir1 = normalize(vec3(0.55, 0.45, 0.85));
-    vec3 light_dir2 = normalize(vec3(-0.6, -0.4, 0.5));
+    // Luz principal ligeramente desplazada respecto a la cámara para visibilidad uniforme al orbitar
+    vec3 key_dir = normalize(view_dir + vec3(0.25, 0.2, 0.65));
+    vec3 fill_dir = normalize(vec3(-0.5, -0.4, 0.75));
 
-    float diff1 = max(dot(n, light_dir1), 0.0);
-    float diff2 = max(dot(n, light_dir2), 0.0) * 0.35;
+    float diff_key = max(dot(n, key_dir), 0.0);
+    float diff_fill = max(dot(n, fill_dir), 0.0) * 0.25;
+    float hemi = 0.28 + 0.10 * (n.z * 0.5 + 0.5);
 
-    vec3 half_vec = normalize(light_dir1 + view_dir);
-    float spec = pow(max(dot(n, half_vec), 0.0), 36.0) * 0.28;
+    vec3 half_vec = normalize(key_dir + view_dir);
+    float spec = pow(max(dot(n, half_vec), 0.0), 48.0) * 0.22;
 
     vec3 albedo;
     if (u_color_mode == 0) {
@@ -97,12 +99,13 @@ void main() {
         albedo = u_base_color;
     }
 
-    // Sutiles curvas de nivel en Z para facilitar la lectura de altura
-    float contour = abs(fract(v_world_pos.z + 0.5) - 0.5);
-    float line_mask = smoothstep(0.015, 0.04, contour);
-    albedo *= mix(0.84, 1.0, line_mask);
+    // Curvas de nivel en Z suavizadas con fwidth (sin aliasing en ángulos rasantes)
+    float dz = max(fwidth(v_world_pos.z), 1e-4);
+    float contour = abs(fract(v_world_pos.z + 0.5) - 0.5) / dz;
+    float line_mask = smoothstep(0.6, 1.6, contour);
+    albedo *= mix(0.88, 1.0, line_mask);
 
-    vec3 lit = albedo * (0.26 + 0.74 * (diff1 + diff2)) + vec3(spec);
+    vec3 lit = albedo * (hemi + 0.65 * diff_key + diff_fill) + vec3(spec);
     frag_color = vec4(lit, u_alpha);
 }
 "#;

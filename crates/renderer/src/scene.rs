@@ -203,11 +203,35 @@ impl Scene3D {
             // Limpiar únicamente el depth buffer dentro del scissor rect del viewport 3D
             gl.clear(glow::DEPTH_BUFFER_BIT);
 
-            // 1. Rejilla XY y ejes 3D
+            // 1. Superficies opacas primero (con depth write y polygon offset para evitar z-fighting en z=0)
+            gl.use_program(Some(self.surface_program));
+            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_view_proj") {
+                gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
+            }
+            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_eye_pos") {
+                gl.uniform_3_f32(Some(&loc), eye.x, eye.y, eye.z);
+            }
+            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_color_mode") {
+                gl.uniform_1_i32(Some(&loc), color_mode.as_uniform());
+            }
+
+            gl.disable(glow::BLEND);
+            gl.depth_mask(true);
+            gl.enable(glow::POLYGON_OFFSET_FILL);
+            gl.polygon_offset(1.0, 1.0);
+            for mesh in &self.surfaces {
+                if mesh.alpha >= 0.995 {
+                    self.draw_surface_mesh(gl, mesh);
+                }
+            }
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+
+            // 2. Rejilla XY y ejes 3D (respetan profundidad de superficies opacas, sin escribir depth)
             if show_grid || show_axes {
                 gl.use_program(Some(self.line_program));
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.depth_mask(false);
                 if let Some(loc) = gl.get_uniform_location(self.line_program, "u_view_proj") {
                     gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
                 }
@@ -223,37 +247,44 @@ impl Scene3D {
                 gl.bind_vertex_array(None);
             }
 
-            // 2. Superficies opacas primero (con depth write)
-            gl.use_program(Some(self.surface_program));
-            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_view_proj") {
-                gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
-            }
-            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_eye_pos") {
-                gl.uniform_3_f32(Some(&loc), eye.x, eye.y, eye.z);
-            }
-            if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_color_mode") {
-                gl.uniform_1_i32(Some(&loc), color_mode.as_uniform());
-            }
-
-            gl.disable(glow::BLEND);
-            gl.depth_mask(true);
-            for mesh in &self.surfaces {
-                if mesh.alpha >= 0.995 {
-                    self.draw_surface_mesh(gl, mesh);
+            // 3. Superficies semitransparentes al final con depth pre-pass por malla
+            //    para evitar artefactos de auto-solapamiento (bandas/caras invertidas)
+            let has_translucent = self.surfaces.iter().any(|m| m.alpha < 0.995);
+            if has_translucent {
+                gl.use_program(Some(self.surface_program));
+                if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_view_proj") {
+                    gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_cols);
                 }
-            }
+                if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_eye_pos") {
+                    gl.uniform_3_f32(Some(&loc), eye.x, eye.y, eye.z);
+                }
+                if let Some(loc) = gl.get_uniform_location(self.surface_program, "u_color_mode") {
+                    gl.uniform_1_i32(Some(&loc), color_mode.as_uniform());
+                }
 
-            // 3. Superficies semitransparentes al final (con alpha blending y depth_mask = false)
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-            gl.depth_mask(false);
-            for mesh in &self.surfaces {
-                if mesh.alpha < 0.995 {
-                    self.draw_surface_mesh(gl, mesh);
+                for mesh in &self.surfaces {
+                    if mesh.alpha < 0.995 {
+                        // Paso A: escribir solo profundidad de la cara más cercana
+                        gl.color_mask(false, false, false, false);
+                        gl.depth_mask(true);
+                        gl.depth_func(glow::LESS);
+                        gl.disable(glow::BLEND);
+                        self.draw_surface_mesh(gl, mesh);
+
+                        // Paso B: sombrear únicamente los fragmentos más cercanos con alpha blending
+                        gl.color_mask(true, true, true, true);
+                        gl.depth_mask(false);
+                        gl.depth_func(glow::LEQUAL);
+                        gl.enable(glow::BLEND);
+                        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                        self.draw_surface_mesh(gl, mesh);
+                    }
                 }
             }
 
             // Restaurar estado esperado por `egui_glow`
+            gl.color_mask(true, true, true, true);
+            gl.depth_func(glow::LESS);
             gl.depth_mask(true);
             gl.disable(glow::DEPTH_TEST);
             gl.bind_vertex_array(None);

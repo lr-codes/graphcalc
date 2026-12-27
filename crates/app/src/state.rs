@@ -186,7 +186,7 @@ impl SurfaceEntry {
             id,
             visible: true,
             color,
-            alpha: 0.95,
+            alpha: 1.0,
             kind: SurfaceKind::Explicit {
                 expr_text: text,
                 x_min: -4.0,
@@ -223,7 +223,7 @@ impl SurfaceEntry {
             id,
             visible: true,
             color,
-            alpha: 0.95,
+            alpha: 1.0,
             kind: SurfaceKind::Parametric {
                 x_text: xt,
                 y_text: yt,
