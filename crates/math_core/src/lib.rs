@@ -15,7 +15,8 @@ pub use integrate::{
     volume_between_surfaces, volume_under_surface, RiemannMethod,
 };
 pub use mesh_gen::{
-    build_riemann_quads, sample_function_2d, sample_implicit_2d, sample_implicit_3d,
+    build_riemann_quads, find_polyline_intersections, find_x_intercepts,
+    refine_explicit_intersection, sample_function_2d, sample_implicit_2d, sample_implicit_3d,
     sample_parametric_2d, sample_surface_explicit, sample_surface_parametric, Point2D, RiemannQuad,
     SurfaceMesh, Vertex3D,
 };

@@ -70,6 +70,8 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
                             show_sliders_section(ui, state);
                             ui.add_space(8.0);
                         }
+                        show_intersections_2d_section(ui, state);
+                        ui.add_space(8.0);
                         show_integral_section(ui, state);
                         ui.add_space(8.0);
                         show_tangent_section(ui, state);
@@ -115,8 +117,11 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
             .inner_margin(egui::Margin::same(6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut curve.visible, "").changed() && curve.visible {
-                        curve.dirty = true;
+                    if ui.checkbox(&mut curve.visible, "").changed() {
+                        if curve.visible {
+                            curve.dirty = true;
+                        }
+                        needs_slider_sync = true;
                     }
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -239,10 +244,123 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
 
     if let Some(idx) = to_remove {
         state.remove_curve(idx);
+        state.intersections_2d.dirty = true;
     } else if needs_slider_sync {
         state.sync_sliders();
         state.integral.dirty = true;
+        state.intersections_2d.dirty = true;
     }
+}
+
+fn show_intersections_2d_section(ui: &mut egui::Ui, state: &mut AppState) {
+    let count = state.intersections_2d.points.len();
+    let header = if state.intersections_2d.enabled && count > 0 {
+        format!("Intersecciones 2D ({count})")
+    } else {
+        "Intersecciones 2D".to_string()
+    };
+
+    egui::CollapsingHeader::new(RichText::new(header).strong())
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut dirty = false;
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut state.intersections_2d.enabled, "Detectar")
+                    .changed()
+                {
+                    dirty = true;
+                }
+                ui.checkbox(&mut state.intersections_2d.show_labels, "Etiquetas");
+                if ui
+                    .checkbox(&mut state.intersections_2d.show_roots, "Raíces (eje X)")
+                    .changed()
+                {
+                    dirty = true;
+                }
+            });
+
+            if dirty {
+                state.intersections_2d.dirty = true;
+            }
+
+            if !state.intersections_2d.enabled {
+                return;
+            }
+
+            if state.intersections_2d.points.is_empty() {
+                ui.label(
+                    RichText::new("No hay intersecciones visibles entre las curvas activas.")
+                        .small()
+                        .weak(),
+                );
+                return;
+            }
+
+            // Botón rápido para usar las 2 primeras intersecciones como límites [a, b] de la integral
+            let curve_intersections: Vec<f64> = state
+                .intersections_2d
+                .points
+                .iter()
+                .filter(|p| !p.is_root)
+                .map(|p| p.point.x)
+                .collect();
+            if curve_intersections.len() >= 2 {
+                if ui
+                    .small_button("Usar 2 primeras como [a, b] de la integral")
+                    .clicked()
+                {
+                    state.integral.a = curve_intersections[0];
+                    state.integral.b = curve_intersections[1];
+                    state.integral.enabled = true;
+                    state.integral.dirty = true;
+                }
+            }
+
+            let mut center_target: Option<(f64, f64)> = None;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("intersections_2d_list")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for item in &state.intersections_2d.points {
+                            let dot_color = if item.is_root {
+                                Color32::from_rgb(129, 230, 165)
+                            } else {
+                                Color32::from_rgb(255, 213, 79)
+                            };
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 8.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(r.center(), 4.0, dot_color);
+                                ui.monospace(format!(
+                                    "({:.4}, {:.4})",
+                                    item.point.x, item.point.y
+                                ));
+                                ui.label(RichText::new(&item.label).small().weak());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("Ir")
+                                            .on_hover_text("Centrar vista en este punto")
+                                            .clicked()
+                                        {
+                                            center_target = Some((item.point.x, item.point.y));
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+
+            if let Some((x, y)) = center_target {
+                state.camera_2d.center = glam::DVec2::new(x, y);
+            }
+        });
 }
 
 fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {

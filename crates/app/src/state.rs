@@ -2,10 +2,10 @@
 
 use crate::lab3d::Lab3DState;
 use math_core::{
-    build_riemann_quads, compile, compile_equation, integrate_expr_1d, riemann_expr_1d,
-    sample_function_2d, sample_implicit_2d, sample_implicit_3d, sample_parametric_2d,
-    sample_surface_explicit, sample_surface_parametric, CompiledExpr, Point2D, RiemannMethod,
-    RiemannQuad, SurfaceMesh, Var,
+    build_riemann_quads, compile, compile_equation, find_polyline_intersections, find_x_intercepts,
+    integrate_expr_1d, refine_explicit_intersection, riemann_expr_1d, sample_function_2d,
+    sample_implicit_2d, sample_implicit_3d, sample_parametric_2d, sample_surface_explicit,
+    sample_surface_parametric, CompiledExpr, Point2D, RiemannMethod, RiemannQuad, SurfaceMesh, Var,
 };
 use renderer::{Camera2D, Camera3D, ColorMode3D};
 
@@ -431,6 +431,35 @@ impl Default for TangentConfig {
     }
 }
 
+/// Punto de intersección 2D detectado entre dos curvas visibles (o raíz con el eje X).
+#[derive(Debug, Clone)]
+pub struct Intersection2D {
+    pub point: Point2D,
+    pub label: String,
+    pub is_root: bool,
+}
+
+/// Configuración y caché del detector de intersecciones 2D.
+pub struct Intersections2DConfig {
+    pub enabled: bool,
+    pub show_labels: bool,
+    pub show_roots: bool,
+    pub points: Vec<Intersection2D>,
+    pub dirty: bool,
+}
+
+impl Default for Intersections2DConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_labels: true,
+            show_roots: false,
+            points: Vec::new(),
+            dirty: true,
+        }
+    }
+}
+
 /// Estado principal de GraphCalc (2D + 3D).
 pub struct AppState {
     pub mode: ViewMode,
@@ -443,6 +472,7 @@ pub struct AppState {
     pub sliders: Vec<ParamSlider>,
     pub integral: IntegralConfig,
     pub tangent: TangentConfig,
+    pub intersections_2d: Intersections2DConfig,
     pub lab3d: Lab3DState,
     pub show_grid: bool,
     pub show_axes: bool,
@@ -462,6 +492,7 @@ impl Default for AppState {
             sliders: Vec::new(),
             integral: IntegralConfig::default(),
             tangent: TangentConfig::default(),
+            intersections_2d: Intersections2DConfig::default(),
             lab3d: Lab3DState::default(),
             show_grid: true,
             show_axes: true,
@@ -596,6 +627,7 @@ impl AppState {
         }
         self.gpu_surfaces_dirty = true;
         self.integral.dirty = true;
+        self.intersections_2d.dirty = true;
         self.lab3d.dirty = true;
     }
 
@@ -726,6 +758,7 @@ impl AppState {
                 .collect()
         };
 
+        let mut any_curve_rebuilt = false;
         for curve in &mut self.curves {
             if !curve.visible {
                 continue;
@@ -762,6 +795,7 @@ impl AppState {
                         curve.cached_domain = (x_min, x_max);
                         curve.cached_domain_y = (y_min, y_max);
                         curve.dirty = false;
+                        any_curve_rebuilt = true;
                     }
                 }
                 CurveKind::Parametric {
@@ -781,9 +815,79 @@ impl AppState {
                             curve.cached_segments.clear();
                         }
                         curve.dirty = false;
+                        any_curve_rebuilt = true;
                     }
                 }
             }
+        }
+
+        if self.intersections_2d.enabled && (self.intersections_2d.dirty || any_curve_rebuilt) {
+            self.intersections_2d.points.clear();
+            let dedup_tol = ((x_max - x_min).abs() * 0.008).clamp(1e-4, 0.05);
+            let visible_indices: Vec<usize> = self
+                .curves
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.visible && !c.cached_segments.is_empty())
+                .map(|(i, _)| i)
+                .collect();
+
+            // Intersecciones entre cada par de curvas visibles
+            for a_pos in 0..visible_indices.len() {
+                for b_pos in (a_pos + 1)..visible_indices.len() {
+                    let ia = visible_indices[a_pos];
+                    let ib = visible_indices[b_pos];
+                    let ca = &self.curves[ia];
+                    let cb = &self.curves[ib];
+                    let raw = find_polyline_intersections(
+                        &ca.cached_segments,
+                        &cb.cached_segments,
+                        dedup_tol,
+                    );
+                    let pair_label = format!("{} ∩ {}", ca.label(), cb.label());
+
+                    let exp_a = ca.explicit_compiled();
+                    let exp_b = cb.explicit_compiled();
+
+                    for pt in raw {
+                        let refined = if let (Some(fa), Some(fb)) = (exp_a, exp_b) {
+                            let pa = resolve_params(fa);
+                            let pb = resolve_params(fb);
+                            refine_explicit_intersection(fa, fb, pt.x, &pa, &pb).unwrap_or(pt)
+                        } else {
+                            pt
+                        };
+                        self.intersections_2d.points.push(Intersection2D {
+                            point: refined,
+                            label: pair_label.clone(),
+                            is_root: false,
+                        });
+                    }
+                }
+            }
+
+            // Raíces opcionales (cortes con el eje X)
+            if self.intersections_2d.show_roots {
+                for &idx in &visible_indices {
+                    let c = &self.curves[idx];
+                    let roots = if let Some(expr) = c.explicit_compiled() {
+                        let p = resolve_params(expr);
+                        find_x_intercepts(&c.cached_segments, Some((expr, &p)), dedup_tol)
+                    } else {
+                        find_x_intercepts(&c.cached_segments, None, dedup_tol)
+                    };
+                    let lbl = format!("{} ∩ eje X", c.label());
+                    for pt in roots {
+                        self.intersections_2d.points.push(Intersection2D {
+                            point: pt,
+                            label: lbl.clone(),
+                            is_root: true,
+                        });
+                    }
+                }
+            }
+
+            self.intersections_2d.dirty = false;
         }
 
         if self.integral.enabled && self.integral.dirty {

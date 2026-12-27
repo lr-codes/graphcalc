@@ -88,7 +88,18 @@ pub fn show_viewport_2d(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
 
-            // 6. Recta tangente y secante
+            // 6. Intersecciones 2D y raíces
+            if state.intersections_2d.enabled && !state.intersections_2d.points.is_empty() {
+                draw_intersections_2d_overlay(
+                    &painter,
+                    rect,
+                    state,
+                    vp_size,
+                    response.hover_pos(),
+                );
+            }
+
+            // 7. Recta tangente y secante
             if state.tangent.enabled {
                 draw_tangent_overlay(&painter, rect, state, vp_size, world_min, world_max);
             }
@@ -396,6 +407,65 @@ fn draw_tangent_overlay(
     let p0 = to_pos2(&state.camera_2d, rect, vp_size, x0, d.val);
     painter.circle_filled(p0, 5.5, Color32::from_rgb(255, 213, 79));
     painter.circle_stroke(p0, 5.5, Stroke::new(1.5_f32, BG_COLOR));
+}
+
+fn draw_intersections_2d_overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    state: &AppState,
+    vp_size: DVec2,
+    hover_pos: Option<Pos2>,
+) {
+    let font = FontId::monospace(11.0);
+    for item in &state.intersections_2d.points {
+        let pos = to_pos2(&state.camera_2d, rect, vp_size, item.point.x, item.point.y);
+        if !rect.contains(pos) {
+            continue;
+        }
+
+        let fill = if item.is_root {
+            Color32::from_rgb(129, 230, 165)
+        } else {
+            Color32::from_rgb(255, 213, 79)
+        };
+        let is_hovered = hover_pos.is_some_and(|hp| hp.distance(pos) <= 14.0);
+        let radius = if is_hovered { 6.5_f32 } else { 4.8_f32 };
+
+        painter.circle_filled(pos, radius, fill);
+        painter.circle_stroke(pos, radius, Stroke::new(1.5_f32, BG_COLOR));
+
+        if state.intersections_2d.show_labels || is_hovered {
+            let text = if is_hovered {
+                format!(
+                    "{}\n({:.5}, {:.5})",
+                    item.label, item.point.x, item.point.y
+                )
+            } else {
+                format!("({:.3}, {:.3})", item.point.x, item.point.y)
+            };
+            let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let pad = Vec2::new(5.0, 3.0);
+            let box_size = galley.size() + pad * 2.0;
+            let anchor = Pos2::new(pos.x + 8.0, pos.y - box_size.y - 6.0);
+            let clamped = Pos2::new(
+                anchor.x.clamp(rect.min.x + 4.0, rect.max.x - box_size.x - 4.0),
+                anchor.y.clamp(rect.min.y + 4.0, rect.max.y - box_size.y - 4.0),
+            );
+            let box_rect = Rect::from_min_size(clamped, box_size);
+            painter.rect_filled(
+                box_rect,
+                4.0,
+                Color32::from_rgba_unmultiplied(15, 18, 24, 225),
+            );
+            painter.rect_stroke(
+                box_rect,
+                4.0,
+                Stroke::new(1.0_f32, fill),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(box_rect.min + pad, galley, Color32::WHITE);
+        }
+    }
 }
 
 fn draw_cursor_hud(painter: &egui::Painter, rect: Rect, world: DVec2) {

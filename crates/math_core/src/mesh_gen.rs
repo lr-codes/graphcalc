@@ -127,6 +127,189 @@ pub fn sample_parametric_2d(
 }
 
 /// Genera los rectÃ¡ngulos o trapecios de Riemann para visualizar la integral en `[a, b]`.
+/// Encuentra todas las intersecciones 2D entre dos conjuntos de polilíneas
+/// (funciona para cualquier combinación de curvas explícitas, paramétricas e implícitas).
+pub fn find_polyline_intersections(
+    segs_a: &[Vec<Point2D>],
+    segs_b: &[Vec<Point2D>],
+    dedup_tol: f64,
+) -> Vec<Point2D> {
+    let mut flat_a: Vec<(Point2D, Point2D, f64, f64, f64, f64)> = Vec::new();
+    for poly in segs_a {
+        for w in poly.windows(2) {
+            let (p0, p1) = (w[0], w[1]);
+            flat_a.push((
+                p0,
+                p1,
+                p0.x.min(p1.x),
+                p0.x.max(p1.x),
+                p0.y.min(p1.y),
+                p0.y.max(p1.y),
+            ));
+        }
+    }
+    let mut flat_b: Vec<(Point2D, Point2D, f64, f64, f64, f64)> = Vec::new();
+    for poly in segs_b {
+        for w in poly.windows(2) {
+            let (p0, p1) = (w[0], w[1]);
+            flat_b.push((
+                p0,
+                p1,
+                p0.x.min(p1.x),
+                p0.x.max(p1.x),
+                p0.y.min(p1.y),
+                p0.y.max(p1.y),
+            ));
+        }
+    }
+
+    if flat_a.is_empty() || flat_b.is_empty() {
+        return Vec::new();
+    }
+
+    flat_a.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+    flat_b.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+
+    let tol2 = dedup_tol * dedup_tol;
+    let mut found: Vec<Point2D> = Vec::new();
+    let mut j_start = 0usize;
+
+    for &(a0, a1, ax0, ax1, ay0, ay1) in &flat_a {
+        while j_start < flat_b.len() && flat_b[j_start].3 < ax0 {
+            j_start += 1;
+        }
+        let rx = a1.x - a0.x;
+        let ry = a1.y - a0.y;
+
+        for &(b0, b1, bx0, _bx1, by0, by1) in &flat_b[j_start..] {
+            if bx0 > ax1 {
+                break;
+            }
+            if ay1 < by0 || ay0 > by1 {
+                continue;
+            }
+            let sx = b1.x - b0.x;
+            let sy = b1.y - b0.y;
+            let denom = rx * sy - ry * sx;
+            if denom.abs() < 1e-12 {
+                continue;
+            }
+            let qpx = b0.x - a0.x;
+            let qpy = b0.y - a0.y;
+            let t = (qpx * sy - qpy * sx) / denom;
+            let u = (qpx * ry - qpy * rx) / denom;
+            if (-1e-7..=1.0 + 1e-7).contains(&t) && (-1e-7..=1.0 + 1e-7).contains(&u) {
+                let pt = Point2D::new(
+                    a0.x + t.clamp(0.0, 1.0) * rx,
+                    a0.y + t.clamp(0.0, 1.0) * ry,
+                );
+                if !found
+                    .iter()
+                    .any(|p| (p.x - pt.x).powi(2) + (p.y - pt.y).powi(2) <= tol2)
+                {
+                    found.push(pt);
+                    if found.len() >= 64 {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+
+    found.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    found
+}
+
+/// Refina una intersección entre dos funciones explícitas `f(x) = g(x)` mediante Newton–Raphson
+/// usando diferenciación automática (`Dual`) para obtener precisión de máquina.
+pub fn refine_explicit_intersection(
+    f: &CompiledExpr,
+    g: &CompiledExpr,
+    x_init: f64,
+    pf: &[f64],
+    pg: &[f64],
+) -> Option<Point2D> {
+    let mut x = x_init;
+    for _ in 0..8 {
+        let df = f.eval_dual(&DualEnv::dx(x).with_params(pf));
+        let dg = g.eval_dual(&DualEnv::dx(x).with_params(pg));
+        let h = df.val - dg.val;
+        let dh = df.der - dg.der;
+        if !h.is_finite() || !dh.is_finite() || dh.abs() < 1e-12 {
+            break;
+        }
+        let next_x = x - h / dh;
+        if (next_x - x).abs() > 1.0 {
+            break;
+        }
+        x = next_x;
+        if h.abs() < 1e-13 {
+            break;
+        }
+    }
+    let yf = f.eval(&EvalEnv::x(x).with_params(pf));
+    let yg = g.eval(&EvalEnv::x(x).with_params(pg));
+    if yf.is_finite() && yg.is_finite() && (yf - yg).abs() < 1e-4 {
+        Some(Point2D::new(x, 0.5 * (yf + yg)))
+    } else {
+        None
+    }
+}
+
+/// Detecta cortes con el eje X (`y = 0`, raíces) a partir de las polilíneas muestreadas,
+/// refinando con Newton–Raphson (`Dual`) si se proporciona la expresión explícita.
+pub fn find_x_intercepts(
+    segs: &[Vec<Point2D>],
+    expr_opt: Option<(&CompiledExpr, &[f64])>,
+    dedup_tol: f64,
+) -> Vec<Point2D> {
+    let mut roots: Vec<Point2D> = Vec::new();
+    for poly in segs {
+        for w in poly.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if (a.y <= 0.0 && b.y >= 0.0) || (a.y >= 0.0 && b.y <= 0.0) {
+                let denom = b.y - a.y;
+                let mut x = if denom.abs() > 1e-12 {
+                    a.x + (-a.y / denom).clamp(0.0, 1.0) * (b.x - a.x)
+                } else {
+                    0.5 * (a.x + b.x)
+                };
+
+                if let Some((expr, params)) = expr_opt {
+                    let mut xr = x;
+                    for _ in 0..8 {
+                        let d = expr.eval_dual(&DualEnv::dx(xr).with_params(params));
+                        if !d.val.is_finite() || !d.der.is_finite() || d.der.abs() < 1e-12 {
+                            break;
+                        }
+                        let next = xr - d.val / d.der;
+                        if (next - xr).abs() > (b.x - a.x).abs() * 2.0 + 0.1 {
+                            break;
+                        }
+                        xr = next;
+                        if d.val.abs() < 1e-13 {
+                            break;
+                        }
+                    }
+                    let check = expr.eval(&EvalEnv::x(xr).with_params(params));
+                    if check.is_finite() && check.abs() < 1e-4 {
+                        x = xr;
+                    }
+                }
+
+                if !roots.iter().any(|r| (r.x - x).abs() <= dedup_tol) {
+                    roots.push(Point2D::new(x, 0.0));
+                    if roots.len() >= 48 {
+                        return roots;
+                    }
+                }
+            }
+        }
+    }
+    roots.sort_by(|a, b| a.x.total_cmp(&b.x));
+    roots
+}
+
 pub fn build_riemann_quads(
     expr: &CompiledExpr,
     a: f64,
@@ -855,5 +1038,29 @@ mod tests {
                 assert!((r - 2.0).abs() < 0.08, "punto fuera del círculo r=2: r={r}");
             }
         }
+    }
+
+    #[test]
+    fn finds_and_refines_2d_curve_intersections() {
+        // y = x^2  y  y = x + 2  se cortan en (-1, 1) y (2, 4)
+        let f = compile("x^2").unwrap();
+        let g = compile("x + 2").unwrap();
+        let sa = sample_function_2d(&f, -3.0, 3.0, 300, 10.0, &[]);
+        let sb = sample_function_2d(&g, -3.0, 3.0, 300, 10.0, &[]);
+        let raw = find_polyline_intersections(&sa, &sb, 1e-2);
+        assert_eq!(raw.len(), 2);
+
+        let p0 = refine_explicit_intersection(&f, &g, raw[0].x, &[], &[]).unwrap();
+        let p1 = refine_explicit_intersection(&f, &g, raw[1].x, &[], &[]).unwrap();
+        assert!((p0.x - (-1.0)).abs() < 1e-12 && (p0.y - 1.0).abs() < 1e-12);
+        assert!((p1.x - 2.0).abs() < 1e-12 && (p1.y - 4.0).abs() < 1e-12);
+
+        // Raíces de sin(x) en [-1, 4] -> 0 y pi
+        let s = compile("sin(x)").unwrap();
+        let ss = sample_function_2d(&s, -1.0, 4.0, 300, 4.0, &[]);
+        let roots = find_x_intercepts(&ss, Some((&s, &[])), 1e-2);
+        assert_eq!(roots.len(), 2);
+        assert!(roots[0].x.abs() < 1e-12);
+        assert!((roots[1].x - std::f64::consts::PI).abs() < 1e-12);
     }
 }
