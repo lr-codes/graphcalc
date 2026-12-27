@@ -29,11 +29,21 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace
+
       - name: Install Trunk
         uses: taiki-e/install-action@trunk
 
-      - name: Build WebAssembly bundle
+      - name: Build optimized WebAssembly + PWA bundle
         run: trunk build --release --public-url /graphcalc/
+
+      - name: Report WASM bundle size
+        run: |
+          ls -lh dist/*.wasm dist/*.js
+          gzip -k -9 dist/*.wasm
+          ls -lh dist/*.wasm.gz
+          rm -f dist/*.wasm.gz
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

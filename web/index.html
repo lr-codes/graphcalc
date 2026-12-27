@@ -3,8 +3,24 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#13161c" />
+  <meta name="description" content="Calculadora gráfica 2D/3D ultraligera en Rust y WebAssembly para visualización matemática y cálculo multivariable." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GraphCalc" />
   <title>GraphCalc — Calculadora Gráfica 2D/3D</title>
+
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+
+  <link data-trunk rel="copy-file" href="manifest.json" />
+  <link data-trunk rel="copy-file" href="sw.js" />
+  <link data-trunk rel="copy-file" href="icon.svg" />
+  <link data-trunk rel="copy-file" href="icon-192.png" />
+  <link data-trunk rel="copy-file" href="icon-512.png" />
   <link data-trunk rel="rust" href="../crates/app/Cargo.toml" data-wasm-opt="z" data-wasm-opt-params="--all-features" />
+
   <style>
     html, body {
       margin: 0;
@@ -52,5 +68,12 @@
     <span>Cargando GraphCalc…</span>
   </div>
   <canvas id="graphcalc_canvas"></canvas>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+  </script>
 </body>
 </html>

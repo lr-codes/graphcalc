@@ -1,0 +1,30 @@
+{
+  "name": "GraphCalc — Calculadora Gráfica 2D/3D",
+  "short_name": "GraphCalc",
+  "description": "Calculadora gráfica 2D/3D ultraligera en Rust y WebAssembly para cálculo y visualización matemática.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#13161c",
+  "theme_color": "#13161c",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
