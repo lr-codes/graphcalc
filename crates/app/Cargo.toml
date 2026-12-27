@@ -8,3 +8,6 @@ math_core = { path = "../math_core" }
 renderer = { path = "../renderer" }
 eframe = "0.31"
 glam = "0.29"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"

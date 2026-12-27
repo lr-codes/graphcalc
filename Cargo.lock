@@ -166,6 +166,7 @@ dependencies = [
  "glam",
  "math_core",
  "renderer",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Punto de entrada nativo de GraphCalc con `eframe` + `egui`.
+//! Punto de entrada nativo y WebAssembly de GraphCalc con `eframe` + `egui`.
 
 mod state;
 mod ui_panel;
@@ -32,6 +32,7 @@ impl eframe::App for GraphCalcApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -46,4 +47,45 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(GraphCalcApp::new(cc)))),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::JsCast as _;
+
+    let web_options = eframe::WebOptions::default();
+
+    wasm_bindgen_futures::spawn_local(async {
+        let document = eframe::web_sys::window()
+            .expect("No window")
+            .document()
+            .expect("No document");
+
+        let canvas = document
+            .get_element_by_id("graphcalc_canvas")
+            .expect("Failed to find graphcalc_canvas")
+            .dyn_into::<eframe::web_sys::HtmlCanvasElement>()
+            .expect("graphcalc_canvas was not an HtmlCanvasElement");
+
+        let start_result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                web_options,
+                Box::new(|cc| Ok(Box::new(GraphCalcApp::new(cc)))),
+            )
+            .await;
+
+        if let Some(loading_el) = document.get_element_by_id("loading_overlay") {
+            match start_result {
+                Ok(_) => {
+                    loading_el.remove();
+                }
+                Err(e) => {
+                    loading_el.set_inner_html(&format!(
+                        "<p>No se pudo iniciar GraphCalc (WebGL2 requerido): {e:?}</p>"
+                    ));
+                }
+            }
+        }
+    });
 }
