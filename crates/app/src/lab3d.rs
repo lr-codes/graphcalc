@@ -8,11 +8,11 @@ use crate::state::{AppState, ParamSlider, SurfaceEntry, SurfaceKind};
 use crate::ui_panel::interval_row;
 use eframe::egui::{self, Color32, RichText};
 use math_core::{
-    build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_mesh,
-    build_volume_block_explicit, build_volume_walls_mesh, compile, compute_mesh_volume_and_block,
-    curve_3d_arc_length, line_integral_over_segments, sample_intersection_meshes,
-    sample_slice_curve_3d, volume_between_surfaces, volume_under_surface, CompiledExpr,
-    SurfaceMesh,
+    build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_general,
+    build_tangent_plane_mesh, build_volume_block_explicit, build_volume_walls_mesh, compile,
+    compute_mesh_volume_and_block, curve_3d_arc_length, line_integral_over_segments,
+    sample_intersection_meshes, sample_slice_curve_3d, volume_between_surfaces,
+    volume_under_surface, CompiledExpr, DualEnv, SurfaceMesh,
 };
 use renderer::{push_arrow_3d, OverlayLine};
 
@@ -21,12 +21,18 @@ pub struct Tangent3DConfig {
     pub surface_idx: usize,
     pub x0: f64,
     pub y0: f64,
+    pub z0_seed: f64,
+    pub u0: f64,
+    pub v0: f64,
     pub plane_size: f32,
     pub show_normal: bool,
     pub show_gradient: bool,
-    pub z0: f64,
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub grad_mag: f64,
     pub fx: f64,
     pub fy: f64,
+    pub fz: f64,
 }
 
 impl Default for Tangent3DConfig {
@@ -36,12 +42,18 @@ impl Default for Tangent3DConfig {
             surface_idx: 0,
             x0: 1.0,
             y0: 0.5,
-            plane_size: 1.5,
+            z0_seed: 1.0,
+            u0: 0.8,
+            v0: 0.8,
+            plane_size: 1.4,
             show_normal: true,
             show_gradient: true,
-            z0: f64::NAN,
+            point: [f64::NAN; 3],
+            normal: [0.0, 0.0, 1.0],
+            grad_mag: f64::NAN,
             fx: f64::NAN,
             fy: f64::NAN,
+            fz: f64::NAN,
         }
     }
 }
@@ -210,60 +222,232 @@ impl Lab3DState {
         self.overlay_meshes.clear();
         self.overlay_lines.clear();
 
-        // 1. Plano tangente, normal y gradiente ∇f
+        // 1. Plano tangente, normal y gradiente ∇f (funciona con TODAS las superficies: explícita, implícita, paramétrica)
         if self.tangent.enabled {
-            if let Some((expr, _, _, _, _)) = surfaces
-                .get(self.tangent.surface_idx)
-                .and_then(explicit_surface_info)
-            {
-                let params = resolve_params(expr, sliders);
-                let (z0, fx, fy) = expr.gradient_2d(self.tangent.x0, self.tangent.y0, &params);
-                self.tangent.z0 = z0;
-                self.tangent.fx = fx;
-                self.tangent.fy = fy;
+            self.tangent.point = [f64::NAN; 3];
+            self.tangent.grad_mag = f64::NAN;
+            if let Some(surface) = surfaces.get(self.tangent.surface_idx) {
+                match &surface.kind {
+                    SurfaceKind::Explicit {
+                        is_implicit: false,
+                        compiled: Ok(expr),
+                        ..
+                    } => {
+                        let params = resolve_params(expr, sliders);
+                        let (z0, fx, fy) =
+                            expr.gradient_2d(self.tangent.x0, self.tangent.y0, &params);
+                        if z0.is_finite() && fx.is_finite() && fy.is_finite() {
+                            let len = (fx * fx + fy * fy + 1.0).sqrt();
+                            self.tangent.point = [self.tangent.x0, self.tangent.y0, z0];
+                            self.tangent.normal = [-fx / len, -fy / len, 1.0 / len];
+                            self.tangent.fx = fx;
+                            self.tangent.fy = fy;
+                            self.tangent.fz = 0.0;
+                            self.tangent.grad_mag = (fx * fx + fy * fy).sqrt();
 
-                if z0.is_finite() && fx.is_finite() && fy.is_finite() {
-                    let p0 = [self.tangent.x0 as f32, self.tangent.y0 as f32, z0 as f32];
-                    let plane = build_tangent_plane_mesh(
-                        p0[0],
-                        p0[1],
-                        p0[2],
-                        fx as f32,
-                        fy as f32,
-                        self.tangent.plane_size,
-                    );
-                    self.overlay_meshes.push((plane, [1.0, 0.82, 0.25], 0.42));
+                            let p0 = [self.tangent.x0 as f32, self.tangent.y0 as f32, z0 as f32];
+                            let plane = build_tangent_plane_mesh(
+                                p0[0],
+                                p0[1],
+                                p0[2],
+                                fx as f32,
+                                fy as f32,
+                                self.tangent.plane_size,
+                            );
+                            self.overlay_meshes.push((plane, [1.0, 0.82, 0.25], 0.45));
 
-                    if self.tangent.show_normal {
-                        let n_raw = glam::Vec3::new(-fx as f32, -fy as f32, 1.0);
-                        let n_unit = n_raw.normalize_or_zero() * 1.4;
-                        let tip = (glam::Vec3::from(p0) + n_unit).to_array();
-                        push_arrow_3d(&mut self.overlay_lines, p0, tip, [1.0, 0.85, 0.25, 1.0]);
+                            if self.tangent.show_normal {
+                                let n_unit = glam::Vec3::new(
+                                    self.tangent.normal[0] as f32,
+                                    self.tangent.normal[1] as f32,
+                                    self.tangent.normal[2] as f32,
+                                ) * 1.4;
+                                let tip = (glam::Vec3::from(p0) + n_unit).to_array();
+                                push_arrow_3d(
+                                    &mut self.overlay_lines,
+                                    p0,
+                                    tip,
+                                    [1.0, 0.85, 0.25, 1.0],
+                                );
+                            }
+
+                            if self.tangent.show_gradient {
+                                let g_base = [p0[0], p0[1], 0.01];
+                                let g_vec = glam::Vec3::new(fx as f32, fy as f32, 0.0);
+                                let g_len = g_vec.length();
+                                let g_vis = if g_len > 3.5 {
+                                    g_vec / g_len * 3.5
+                                } else {
+                                    g_vec
+                                };
+                                let g_tip = [g_base[0] + g_vis.x, g_base[1] + g_vis.y, 0.01];
+                                push_arrow_3d(
+                                    &mut self.overlay_lines,
+                                    g_base,
+                                    g_tip,
+                                    [0.98, 0.38, 0.62, 1.0],
+                                );
+                                self.overlay_lines.push(OverlayLine {
+                                    a: [p0[0], p0[1], 0.0],
+                                    b: p0,
+                                    color: [0.98, 0.38, 0.62, 0.6],
+                                });
+                            }
+                        }
                     }
+                    SurfaceKind::Explicit {
+                        is_implicit: true,
+                        compiled: Ok(expr),
+                        ..
+                    } => {
+                        let params = resolve_params(expr, sliders);
+                        // Proyección de Newton-Raphson de (x0, y0, z0_seed) sobre la superficie F(x,y,z) = 0
+                        let mut px = self.tangent.x0;
+                        let mut py = self.tangent.y0;
+                        let mut pz = self.tangent.z0_seed;
+                        for _ in 0..8 {
+                            let (val, fx, fy, fz) = expr.gradient_3d(px, py, pz, &params);
+                            let g2 = fx * fx + fy * fy + fz * fz;
+                            if !val.is_finite() || !g2.is_finite() || g2 < 1e-12 {
+                                break;
+                            }
+                            let step = val / g2;
+                            px -= step * fx;
+                            py -= step * fy;
+                            pz -= step * fz;
+                            if val.abs() < 1e-8 {
+                                break;
+                            }
+                        }
+                        let (val, fx, fy, fz) = expr.gradient_3d(px, py, pz, &params);
+                        let g_len = (fx * fx + fy * fy + fz * fz).sqrt();
+                        if val.is_finite() && g_len.is_finite() && g_len > 1e-8 {
+                            let n = [fx / g_len, fy / g_len, fz / g_len];
+                            self.tangent.point = [px, py, pz];
+                            self.tangent.normal = n;
+                            self.tangent.fx = fx;
+                            self.tangent.fy = fy;
+                            self.tangent.fz = fz;
+                            self.tangent.grad_mag = g_len;
 
-                    if self.tangent.show_gradient {
-                        let g_base = [p0[0], p0[1], 0.01];
-                        let g_vec = glam::Vec3::new(fx as f32, fy as f32, 0.0);
-                        let g_len = g_vec.length();
-                        let g_vis = if g_len > 3.5 {
-                            g_vec / g_len * 3.5
-                        } else {
-                            g_vec
-                        };
-                        let g_tip = [g_base[0] + g_vis.x, g_base[1] + g_vis.y, 0.01];
-                        push_arrow_3d(
-                            &mut self.overlay_lines,
-                            g_base,
-                            g_tip,
-                            [0.98, 0.38, 0.62, 1.0],
-                        );
-                        // Línea vertical de proyección desde (x0, y0, 0) a (x0, y0, z0)
-                        self.overlay_lines.push(OverlayLine {
-                            a: [p0[0], p0[1], 0.0],
-                            b: p0,
-                            color: [0.98, 0.38, 0.62, 0.6],
-                        });
+                            let p0 = [px as f32, py as f32, pz as f32];
+                            let nf = [n[0] as f32, n[1] as f32, n[2] as f32];
+                            let plane =
+                                build_tangent_plane_general(p0, nf, self.tangent.plane_size);
+                            self.overlay_meshes.push((plane, [1.0, 0.82, 0.25], 0.45));
+
+                            if self.tangent.show_normal {
+                                let tip = (glam::Vec3::from(p0) + glam::Vec3::from(nf) * 1.4)
+                                    .to_array();
+                                push_arrow_3d(
+                                    &mut self.overlay_lines,
+                                    p0,
+                                    tip,
+                                    [1.0, 0.85, 0.25, 1.0],
+                                );
+                            }
+                            if self.tangent.show_gradient {
+                                let g_vec = glam::Vec3::new(fx as f32, fy as f32, fz as f32);
+                                let g_vis = if g_vec.length() > 3.0 {
+                                    g_vec.normalize_or_zero() * 3.0
+                                } else {
+                                    g_vec
+                                };
+                                let tip = (glam::Vec3::from(p0) + g_vis).to_array();
+                                push_arrow_3d(
+                                    &mut self.overlay_lines,
+                                    p0,
+                                    tip,
+                                    [0.98, 0.38, 0.62, 1.0],
+                                );
+                            }
+                        }
                     }
+                    SurfaceKind::Parametric {
+                        compiled_x: Ok(ex),
+                        compiled_y: Ok(ey),
+                        compiled_z: Ok(ez),
+                        ..
+                    } => {
+                        let px = resolve_params(ex, sliders);
+                        let py = resolve_params(ey, sliders);
+                        let pz = resolve_params(ez, sliders);
+                        let u0 = self.tangent.u0;
+                        let v0 = self.tangent.v0;
+
+                        let xu = ex.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&px));
+                        let yu = ey.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&py));
+                        let zu = ez.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&pz));
+
+                        let xv = ex.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&px));
+                        let yv = ey.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&py));
+                        let zv = ez.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&pz));
+
+                        if xu.val.is_finite() && yu.val.is_finite() && zu.val.is_finite() {
+                            let cx = yu.der * zv.der - zu.der * yv.der;
+                            let cy = zu.der * xv.der - xu.der * zv.der;
+                            let cz = xu.der * yv.der - yu.der * xv.der;
+                            let area = (cx * cx + cy * cy + cz * cz).sqrt();
+
+                            if area.is_finite() && area > 1e-8 {
+                                let n = [cx / area, cy / area, cz / area];
+                                self.tangent.point = [xu.val, yu.val, zu.val];
+                                self.tangent.normal = n;
+                                self.tangent.fx = cx;
+                                self.tangent.fy = cy;
+                                self.tangent.fz = cz;
+                                self.tangent.grad_mag = area;
+
+                                let p0 = [xu.val as f32, yu.val as f32, zu.val as f32];
+                                let nf = [n[0] as f32, n[1] as f32, n[2] as f32];
+                                let plane =
+                                    build_tangent_plane_general(p0, nf, self.tangent.plane_size);
+                                self.overlay_meshes.push((plane, [1.0, 0.82, 0.25], 0.45));
+
+                                if self.tangent.show_normal {
+                                    let tip =
+                                        (glam::Vec3::from(p0) + glam::Vec3::from(nf) * 1.4)
+                                            .to_array();
+                                    push_arrow_3d(
+                                        &mut self.overlay_lines,
+                                        p0,
+                                        tip,
+                                        [1.0, 0.85, 0.25, 1.0],
+                                    );
+                                }
+                                if self.tangent.show_gradient {
+                                    // Vectores tangentes r_u y r_v en P0
+                                    let ru = glam::Vec3::new(
+                                        xu.der as f32,
+                                        yu.der as f32,
+                                        zu.der as f32,
+                                    )
+                                    .normalize_or_zero()
+                                        * 1.3;
+                                    let rv = glam::Vec3::new(
+                                        xv.der as f32,
+                                        yv.der as f32,
+                                        zv.der as f32,
+                                    )
+                                    .normalize_or_zero()
+                                        * 1.3;
+                                    push_arrow_3d(
+                                        &mut self.overlay_lines,
+                                        p0,
+                                        (glam::Vec3::from(p0) + ru).to_array(),
+                                        [0.98, 0.38, 0.62, 1.0],
+                                    );
+                                    push_arrow_3d(
+                                        &mut self.overlay_lines,
+                                        p0,
+                                        (glam::Vec3::from(p0) + rv).to_array(),
+                                        [0.30, 0.90, 0.98, 1.0],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -690,7 +874,7 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.add_space(6.0);
 
-    // --- 2. Plano tangente, normal y gradiente ---
+    // --- 2. Plano tangente, normal y gradiente (TODAS las superficies) ---
     egui::CollapsingHeader::new(RichText::new("Plano tangente y gradiente ∇f").strong())
         .default_open(false)
         .show(ui, |ui| {
@@ -704,28 +888,21 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
             if !state.lab3d.tangent.enabled {
                 return;
             }
-            if explicit_surfaces.is_empty() {
-                ui.label(RichText::new("Añade una superficie explícita z = f(x, y).").weak());
+            if all_surfaces.is_empty() {
+                ui.label(RichText::new("Añade una superficie 3D.").weak());
                 return;
             }
-            if !explicit_surfaces
-                .iter()
-                .any(|(i, _)| *i == state.lab3d.tangent.surface_idx)
-            {
-                state.lab3d.tangent.surface_idx = explicit_surfaces[0].0;
+            if state.lab3d.tangent.surface_idx >= all_surfaces.len() {
+                state.lab3d.tangent.surface_idx = 0;
                 lab_dirty = true;
             }
 
-            let sel = explicit_surfaces
-                .iter()
-                .find(|(i, _)| *i == state.lab3d.tangent.surface_idx)
-                .map(|(_, l)| l.as_str())
-                .unwrap_or("");
+            let sel = all_surfaces[state.lab3d.tangent.surface_idx].1.as_str();
             egui::ComboBox::from_id_salt("tan3d_surface")
                 .selected_text(sel)
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (i, lbl) in &explicit_surfaces {
+                    for (i, lbl) in &all_surfaces {
                         if ui
                             .selectable_value(&mut state.lab3d.tangent.surface_idx, *i, lbl)
                             .changed()
@@ -736,48 +913,159 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 });
 
-            if ui
-                .add(egui::Slider::new(&mut state.lab3d.tangent.x0, -4.0..=4.0).text("x₀"))
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
-            if ui
-                .add(egui::Slider::new(&mut state.lab3d.tangent.y0, -4.0..=4.0).text("y₀"))
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
-            if ui
-                .checkbox(&mut state.lab3d.tangent.show_normal, "Flecha normal n")
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
-            if ui
-                .checkbox(
-                    &mut state.lab3d.tangent.show_gradient,
-                    "Flecha gradiente ∇f (en z=0)",
-                )
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
+            // Sliders adaptados al tipo de superficie seleccionada
+            let kind_info = state.surfaces.get(state.lab3d.tangent.surface_idx).map(|s| {
+                match &s.kind {
+                    SurfaceKind::Explicit {
+                        is_implicit: false,
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        ..
+                    } => (0u8, *x_min, *x_max, *y_min, *y_max, -4.0, 4.0),
+                    SurfaceKind::Explicit {
+                        is_implicit: true,
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        z_min,
+                        z_max,
+                        ..
+                    } => (1u8, *x_min, *x_max, *y_min, *y_max, *z_min, *z_max),
+                    SurfaceKind::Parametric {
+                        u_min,
+                        u_max,
+                        v_min,
+                        v_max,
+                        ..
+                    } => (2u8, *u_min, *u_max, *v_min, *v_max, 0.0, 0.0),
+                }
+            });
 
-            if state.lab3d.tangent.z0.is_finite() {
-                let fx = state.lab3d.tangent.fx;
-                let fy = state.lab3d.tangent.fy;
-                let grad_norm = (fx * fx + fy * fy).sqrt();
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!("z₀    = {:.5}", state.lab3d.tangent.z0));
-                    ui.monospace(format!("∂f/∂x = {:.5}", fx));
-                    ui.monospace(format!("∂f/∂y = {:.5}", fy));
-                    ui.monospace(format!("|∇f|  = {:.5}", grad_norm));
-                });
+            if let Some((kind_tag, a0, a1, b0, b1, c0, c1)) = kind_info {
+                match kind_tag {
+                    0 => {
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.x0, a0..=a1).text("x₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.y0, b0..=b1).text("y₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                    }
+                    1 => {
+                        ui.label(
+                            RichText::new("Punto guía (se proyecta automáticamente a F=0):")
+                                .small()
+                                .weak(),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.x0, a0..=a1).text("x₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.y0, b0..=b1).text("y₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut state.lab3d.tangent.z0_seed, c0..=c1)
+                                    .text("z₀"),
+                            )
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                    }
+                    _ => {
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.u0, a0..=a1).text("u₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                        if ui
+                            .add(egui::Slider::new(&mut state.lab3d.tangent.v0, b0..=b1).text("v₀"))
+                            .changed()
+                        {
+                            lab_dirty = true;
+                            gpu_dirty = true;
+                        }
+                    }
+                }
+
+                if ui
+                    .add(
+                        egui::Slider::new(&mut state.lab3d.tangent.plane_size, 0.4..=3.5)
+                            .text("Tamaño"),
+                    )
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .checkbox(&mut state.lab3d.tangent.show_normal, "Flecha normal n")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                let grad_lbl = match kind_tag {
+                    0 => "Flecha gradiente ∇f (en z=0)",
+                    1 => "Flecha gradiente ∇F (en P₀)",
+                    _ => "Vectores tangentes r_u y r_v",
+                };
+                if ui
+                    .checkbox(&mut state.lab3d.tangent.show_gradient, grad_lbl)
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+
+                if state.lab3d.tangent.point[0].is_finite() {
+                    let p = state.lab3d.tangent.point;
+                    let n = state.lab3d.tangent.normal;
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.monospace(format!("P₀ = ({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]));
+                        ui.monospace(format!("n  = ({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]));
+                        if kind_tag == 0 {
+                            ui.monospace(format!(
+                                "∇f = ({:.4}, {:.4})  |∇f|={:.4}",
+                                state.lab3d.tangent.fx,
+                                state.lab3d.tangent.fy,
+                                state.lab3d.tangent.grad_mag
+                            ));
+                        } else if kind_tag == 1 {
+                            ui.monospace(format!(
+                                "∇F = ({:.3}, {:.3}, {:.3})",
+                                state.lab3d.tangent.fx,
+                                state.lab3d.tangent.fy,
+                                state.lab3d.tangent.fz
+                            ));
+                        } else {
+                            ui.monospace(format!("|r_u × r_v| = {:.4}", state.lab3d.tangent.grad_mag));
+                        }
+                    });
+                }
             }
         });
 

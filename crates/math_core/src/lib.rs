@@ -20,9 +20,9 @@ pub use mesh_gen::{
     SurfaceMesh, Vertex3D,
 };
 pub use multivar::{
-    build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_mesh,
-    build_volume_block_explicit, build_volume_walls_mesh, compute_mesh_volume_and_block,
-    sample_intersection_meshes, sample_slice_curve_3d,
+    build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_general,
+    build_tangent_plane_mesh, build_volume_block_explicit, build_volume_walls_mesh,
+    compute_mesh_volume_and_block, sample_intersection_meshes, sample_slice_curve_3d,
 };
 pub use parser::{parse, BinOp, Expr, Func, ParseError, UnaryOp, Var};
 pub use vm::{CompiledExpr, DualEnv, EvalEnv, Op};

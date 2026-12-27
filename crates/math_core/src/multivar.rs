@@ -279,6 +279,54 @@ pub fn build_curtain_from_segments(
     (pos_mesh, neg_mesh)
 }
 
+/// Genera un cuadrilátero de plano tangente general centrado en `p0` con normal `normal`
+/// (funciona para superficies explícitas, implícitas y paramétricas, incluidos planos verticales).
+pub fn build_tangent_plane_general(
+    p0: [f32; 3],
+    normal: [f32; 3],
+    half_size: f32,
+) -> SurfaceMesh {
+    let n = normalize3(normal);
+    let ref_v = if n[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let u = normalize3(cross3(n, ref_v));
+    let v = normalize3(cross3(n, u));
+
+    let du = scale3(u, half_size);
+    let dv = scale3(v, half_size);
+
+    let corners = [
+        sub3(sub3(p0, du), dv),
+        sub3(add3(p0, du), dv),
+        add3(add3(p0, du), dv),
+        add3(sub3(p0, du), dv),
+    ];
+
+    let mut vertices = Vec::with_capacity(4);
+    let mut z_min = f32::INFINITY;
+    let mut z_max = f32::NEG_INFINITY;
+    for pos in corners {
+        z_min = z_min.min(pos[2]);
+        z_max = z_max.max(pos[2]);
+        vertices.push(Vertex3D {
+            pos,
+            normal: n,
+            scalar: 0.0,
+        });
+    }
+
+    SurfaceMesh {
+        vertices,
+        indices: vec![0, 1, 2, 0, 2, 3],
+        z_min,
+        z_max,
+        scalar_max: 1.0,
+    }
+}
+
 /// Genera un cuadrilátero de plano tangente `z = z0 + fx*(x - x0) + fy*(y - y0)` centrado en `(x0, y0, z0)`.
 pub fn build_tangent_plane_mesh(
     x0: f32,
