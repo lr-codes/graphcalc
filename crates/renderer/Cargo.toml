@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 math_core = { path = "../math_core" }
+glam = "0.29"
