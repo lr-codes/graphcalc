@@ -1,0 +1,159 @@
+# Plan Técnico: Calculadora Gráfica 2D/3D Ultraligera en Rust (Nativo + WebAssembly)
+
+## 1. Visión General y Objetivos
+
+Construir una calculadora gráfica enfocada en **visualización matemática y aprendizaje de cálculo** que compile desde una única base de código en **Rust** a:
+- **Ejecutable nativo** (Windows, Linux, macOS): arranque instantáneo, ~20–50 MB de RAM y 60–120 FPS.
+- **Aplicación Web (WebAssembly + WebGL2)**: compartible mediante URL y accesible desde móviles (e instalable como PWA).
+
+### Principios de eficiencia
+1. **Sin CAS simbólico pesado:** sustituir el álgebra simbólica por **compilación a bytecode** + **diferenciación automática (números duales)** + **integración numérica**.
+2. **Recálculo bajo demanda (*dirty flags*):** las mallas solo se recalculan si cambia una expresión, un parámetro (*slider*) o el dominio. Mover la cámara 2D/3D solo actualiza matrices en GPU (~0% CPU).
+3. **Núcleo desacoplado:** separar la lógica matemática (`math_core`) de la UI y el renderizado para mantener el código limpio y facilitar futuras mejoras en móvil.
+
+---
+
+## 2. Stack Tecnológico Recomendado
+
+| Capa | Herramienta / Crate | Motivo |
+| :--- | :--- | :--- |
+| **Lenguaje** | Rust (edición 2021/2024) | Rendimiento nativo, seguridad de memoria y compilación directa a WASM. |
+| **Ventana + UI** | `eframe` + `egui` | Soporta nativo y WASM de serie, ligero y con soporte para renderizado GPU personalizado (`egui::PaintCallback`). |
+| **Gráficos 2D/3D** | `glow` (OpenGL 3.3 / WebGL2) *(recomendado)* o `wgpu` | `glow` genera un binario WASM más pequeño y tiene compatibilidad casi universal en móviles; `wgpu` es más moderno si en el futuro quieres *compute shaders*. |
+| **Álgebra lineal** | `glam` | Muy rápido, minimalista y con tipos `Vec2`, `Vec3`, `Mat4` ideales para gráficos. |
+| **Build Web / WASM** | `trunk` + `wasm-bindgen` | Compila, empaqueta y sirve la versión web/WASM con un solo comando. |
+| **Optimización WASM** | `wasm-opt` (de Binaryen) | Reduce el tamaño final del `.wasm` significativamente para cargas rápidas en móvil. |
+
+---
+
+## 3. Arquitectura del Proyecto
+
+Conviene estructurar el repositorio como un **Cargo Workspace** con 3 crates para evitar acoplamientos:
+
+```text
+graphcalc/
+├── Cargo.toml                  # Workspace
+├── crates/
+│   ├── math_core/              # 100% agnóstico de UI y GPU (puro Rust)
+│   │   ├── parser.rs           # Lexer + Shunting-yard / Recursive Descent -> AST
+│   │   ├── vm.rs               # Compilador a bytecode + Máquina Virtual rápida
+│   │   ├── dual.rs             # Números duales (diferenciación automática)
+│   │   ├── integrate.rs        # Simpson / Gauss-Legendre 1D y 2D
+│   │   └── mesh_gen.rs         # Generación de geometría (curvas, superficies, cortinas, flechas)
+│   ├── renderer/               # Motor gráfico (glow / wgpu)
+│   │   ├── camera.rs           # Cámara 2D (pan/zoom) y 3D (orbital/pan/zoom)
+│   │   ├── shaders/            # Shaders GLSL (superficies, líneas, ejes, instancing)
+│   │   └── scene.rs            # Gestión de VAOs/VBOs, ejes, rejilla y orden de transparencias
+│   └── app/                    # Binario nativo + punto de entrada WASM (eframe)
+│       ├── main.rs             # Entrypoint nativo y web
+│       ├── ui_panel.rs         # Editor de expresiones, sliders y controles didácticos
+│       ├── mobile_keypad.rs    # (Fase móvil) Teclado matemático táctil propio
+│       └── state.rs            # Estado de objetos, dirty flags y configuración
+└── web/
+    ├── index.html              # Plantilla para Trunk
+    ├── manifest.json           # Soporte PWA (instalable en móvil)
+    └── sw.js                   # Service Worker para caché offline
+```
+
+---
+
+## 4. Requisitos del Motor Matemático (`math_core`)
+
+### 4.1. Parser y Máquina Virtual (Bytecode)
+- **Entrada:** expresiones como `sin(x^2 + y^2) / (1 + a*x)`.
+- **Soporte:**
+  - Operadores: `+`, `-`, `*`, `/`, `^`, negación unaria y multiplicación implícita (`2x`, `x sin(y)`).
+  - Funciones: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `exp`, `ln`, `log10`, `sqrt`, `abs`.
+  - Variables: `x`, `y`, `z`, `t`, `u`, `v`.
+  - Constantes (`pi`, `e`) y parámetros dinámicos con *sliders* (`a`, `b`, `c`, ...).
+- **Ejecución:** compilar el AST a un vector plano de instrucciones (`Vec<Op>`). Evaluar sobre una pila pequeña evita asignaciones de memoria (`0 allocations`) por cada punto de la malla.
+
+### 4.2. Diferenciación Automática (Números Duales)
+Implementar un tipo `Dual { val: f64, der: f64 }` donde $(a + b\varepsilon)$ cumple $\varepsilon^2 = 0$:
+- Al evaluar `f(Dual(x0, 1.0), Dual(y0, 0.0))` obtienes a la vez $f(x_0, y_0)$ y $\frac{\partial f}{\partial x}(x_0, y_0)$ con precisión de máquina.
+- Al evaluar `f(Dual(x0, 0.0), Dual(y0, 1.0))` obtienes $\frac{\partial f}{\partial y}(x_0, y_0)$.
+- **Ventaja:** no necesitas derivación simbólica ni lidiar con errores numéricos de elegir un $h$ en diferencias finitas.
+
+### 4.3. Integración Numérica
+- **Integrales 1D (área y línea):** Cuadratura de Gauss-Legendre o regla de Simpson compuesta sobre el intervalo $[a, b]$.
+- **Integrales 2D (superficie / volumen):** Suma ponderada sobre los parches $\Delta u \times \Delta v$ de la malla, usando el elemento de área $\|\vec{r}_u \times \vec{r}_v\|\,du\,dv$.
+
+---
+
+## 5. Elementos Didácticos a Implementar
+
+| Concepto | Representación Visual | Cálculo Necesario |
+| :--- | :--- | :--- |
+| **Integral de área (2D)** | Rectángulos de Riemann (izq., der., punto medio) o trapecios con $n$ regulable por *slider*, más región sombreada. | Suma de Riemann + valor exacto numérico (Gauss/Simpson) para comparar el error en tiempo real. |
+| **Derivada y recta tangente (2D)** | Punto móvil $(x_0, f(x_0))$, recta tangente y opcionalmente recta secante con $\Delta x \to 0$. | Evaluación con `Dual` en $x_0$. |
+| **Derivadas parciales (3D)** | Plano semitransparente $y = y_0$ (o $x = x_0$), curva de intersección resaltada y vector/recta tangente en $(x_0, y_0)$. | Evaluar $f(x, y_0)$ para la curva + `Dual` para la pendiente. |
+| **Plano tangente y gradiente (3D)** | Cuadrilátero semitransparente centrado en $(x_0, y_0, z_0)$, flecha normal $\vec{n}$ y flecha gradiente $\nabla f$ proyectada en $z = 0$. | $z = z_0 + f_x(x - x_0) + f_y(y - y_0)$ y $\nabla f = (f_x, f_y)$. |
+| **Integral de línea escalar ($\int_C f\,ds$)** | Curva $C(t) = (x(t), y(t))$ en el plano $xy$ + **cortina vertical** extruida hasta $z = f(x(t), y(t))$ (coloreando valores positivos y negativos). | Malla de triángulos entre $(x, y, 0)$ y $(x, y, f)$ + integral numérica de $f(C(t))\|C'(t)\|\,dt$. |
+| **Integral de línea vectorial ($\int_C \vec{F}\cdot d\vec{r}$)** | Flechas del campo $\vec{F}$ a lo largo de la curva $C$, vector tangente unitario $\vec{T}$ y color según el signo de $\vec{F}\cdot\vec{T}$. | Producto escalar $\vec{F}(C(t)) \cdot C'(t)$ integrado en $[t_0, t_1]$. |
+| **Integral de superficie / flujo** | Malla dividida en parches $\Delta S$, coloreados según $f(x,y,z)$ o $\vec{F}\cdot\vec{n}$, con flechas normales opcionales. | $\vec{r}_u \times \vec{r}_v$ en cada parche + suma del flujo. |
+
+---
+
+## 6. Requisitos de Renderizado y Rendimiento (`renderer`)
+
+- **Cámara 2D:** pan, zoom centrado en el cursor, rejilla adaptativa con etiquetas de escala legibles.
+- **Cámara 3D:** cámara orbital (rotación esférica), pan, zoom, ejes $X/Y/Z$ con marcas y opción de proyección perspectiva/ortográfica.
+- **Iluminación y profundidad:**
+  - *Depth buffer* activado para superficies opacas.
+  - Iluminación difusa + especular sencilla (Blinn-Phong) usando normales calculadas con números duales (normales suaves sin artefactos).
+  - Mapa de colores configurable por altura $z$, pendiente o valor escalar.
+- **Transparencias:** dibujar primero objetos opacos y al final los semitransparentes (planos tangentes, planos de corte, cortinas) con *alpha blending*.
+- **Instancing:** usar renderizado instanciado para flechas de campos vectoriales (permite dibujar miles de flechas en una sola llamada de dibujo).
+
+---
+
+## 7. Optimización para WebAssembly y Mejora Futura en Móvil
+
+### 7.1. Reducir tamaño del binario WASM
+Añadir en el `Cargo.toml` raíz:
+```toml
+[profile.release]
+opt-level = "z"       # Optimizar por tamaño
+lto = true            # Link-Time Optimization
+codegen-units = 1
+strip = true
+panic = "abort"
+```
+Y pasar `wasm-opt -Oz` en el proceso de compilación con `trunk`, además de servir con compresión **Brotli/Gzip**.
+
+### 7.2. Plan para mejorar la experiencia móvil (Fase dedicada)
+Dado que `egui` renderiza en un `<canvas>`, para que en móvil sea realmente cómodo conviene planificar estas mejoras:
+1. **Layout adaptativo (*responsive*):** detectar `screen_rect().width()` para cambiar automáticamente de panel lateral (escritorio) a un cajón inferior desplegable (*bottom sheet*) en vertical.
+2. **Gestos multitáctiles:** gestionar `egui::MultiTouchInfo` para:
+   - 1 dedo: orbitar en 3D / desplazar en 2D.
+   - 2 dedos (*pinch*): zoom suave.
+   - 2 dedos (arrastre): pan en 3D.
+3. **Teclado matemático integrado en `egui`:** en vez de depender del incómodo teclado virtual del sistema para escribir `^`, `sqrt()`, `sin()`, `pi`, mostrar un teclado táctil propio en pantalla (similar al de GeoGebra/Desmos) con botones grandes.
+4. **PWA (Progressive Web App):** añadir `manifest.json` y un *Service Worker* para que pueda instalarse en la pantalla de inicio del móvil y funcionar **100% sin conexión**.
+5. **Plan B sin reescribir el motor:** si algún día quisieras una UI móvil HTML/CSS nativa, como `math_core` no depende de `egui`, podrías reutilizar todo el motor matemático tal cual.
+
+---
+
+## 8. Entorno de Desarrollo Necesario
+
+Herramientas a instalar antes de empezar:
+1. **Rust y Cargo** (`rustup`):
+   ```bash
+   rustup target add wasm32-unknown-unknown
+   ```
+2. **Trunk** (servidor de desarrollo y build para WASM):
+   ```bash
+   cargo install trunk
+   ```
+3. *(Opcional para release web)* **Binaryen** (`wasm-opt`) para minimizar el tamaño final del `.wasm`.
+
+---
+
+## 9. Hoja de Ruta Sugerida (Por Fases)
+
+- [ ] **Fase 1 — Núcleo matemático:** Parser, Bytecode VM, `Dual`, integrador 1D y tests unitarios de precisión y rendimiento.
+- [ ] **Fase 2 — Visor 2D + `eframe`:** Rejilla adaptativa, curvas $y = f(x)$ y paramétricas, *sliders* dinámicos e integrales de área (Riemann).
+- [ ] **Fase 3 — Motor 3D (`glow`):** Cámara orbital, ejes 3D, superficies $z = f(x, y)$ y paramétricas $\vec{r}(u, v)$ con normales exactas.
+- [ ] **Fase 4 — Laboratorio de cálculo multivariable:** Planos de corte para derivadas parciales, plano tangente + gradiente, cortinas de integrales de línea y flujo en superficies.
+- [ ] **Fase 5 — Empaquetado Nativo + Web/WASM:** Configurar `trunk`, optimizar tamaño WASM, añadir soporte PWA y publicar en alojamiento estático.
+- [ ] **Fase 6 — Pulido móvil:** Gestos multitáctiles, layout vertical adaptativo y teclado matemático táctil propio.
