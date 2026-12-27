@@ -157,3 +157,26 @@ Herramientas a instalar antes de empezar:
 - [ ] **Fase 4 — Laboratorio de cálculo multivariable:** Planos de corte para derivadas parciales, plano tangente + gradiente, cortinas de integrales de línea y flujo en superficies.
 - [ ] **Fase 5 — Empaquetado Nativo + Web/WASM:** Configurar `trunk`, optimizar tamaño WASM, añadir soporte PWA y publicar en alojamiento estático.
 - [ ] **Fase 6 — Pulido móvil:** Gestos multitáctiles, layout vertical adaptativo y teclado matemático táctil propio.
+- [ ] **Fase 7 — Laboratorio de topología visual (Expansión):** Espacios métricos, identificación de bordes, homotopías, teoría de Morse, nudos y proyección estereográfica.
+
+---
+
+## 10. Posibles Integraciones de Topología (Expansión Didáctica)
+
+La arquitectura actual (`math_core` con compilación a bytecode y números duales + motor 3D `glow` + *sliders* animados) permite incorporar módulos visuales de **topología general, algebraica y diferencial** sin añadir dependencias pesadas:
+
+| Área / Concepto | Representación Visual Interactiva | Encaje en el Motor (`math_core` + `renderer`) |
+| :--- | :--- | :--- |
+| **Espacios métricos y bolas $B_\varepsilon(x_0)$** | Bolas abiertas/cerradas en 2D y 3D bajo métricas $L_1$ (Manhattan), $L_2$ (euclídea), $L_\infty$ (Chebyshev) y $L_p$ con *slider* $p$, mostrando interior, frontera y clausura de regiones $g(x,y) \le 0$. | Evaluación directa en `CompiledExpr` + contorno/sombreado en `viewport_2d` y malla de nivel en `glow`. |
+| **Topología cociente e identificación de bordes** | Animación con *slider* $s \in [0, 1]$ que deforma el cuadrado $[0, 1]^2$ (con flechas de orientación en los lados) hasta formar un **cilindro**, **toro $T^2$**, **banda de Möbius** o **botella de Klein**. | Interpolación paramétrica $\vec{r}(u, v; s)$ reutilizando `sample_surface_parametric` y *sliders* animados. |
+| **Orientabilidad (banda de Möbius / $\mathbb{R}P^2$)** | Deslizar un vector normal $\vec{n}(t)$ a lo largo de un lazo cerrado sobre la banda de Möbius o la superficie de Boy y comprobar visualmente que regresa invertido ($-\vec{n}$). | Normal exacta con números duales ($\vec{r}_u \times \vec{r}_v$) + flecha 3D animada por parámetro $t$. |
+| **Homotopía y grupo fundamental $\pi_1$** | *Slider* $t \in [0, 1]$ para deformar caminos $H(s, t) = (1-t)\gamma_0(s) + t\gamma_1(s)$ en $\mathbb{R}^2$ o en el plano perforado $\mathbb{R}^2 \setminus \{0\}$, calculando en tiempo real el **número de enrollamiento** (*winding number*). | Integral de línea de $\frac{x\,dy - y\,dx}{x^2+y^2}$ con el integrador 1D de `math_core`. |
+| **Espacios recubridores (*Covering Spaces*)** | Hélice $(\cos(2\pi t), \sin(2\pi t), t)$ en $\mathbb{R}^3$ proyectándose verticalmente sobre el círculo base $S^1$ en $z = 0$, con levantamiento animado de caminos (*path lifting*). | Curvas 3D + líneas verticales de proyección en `Scene3D`. |
+| **Teoría de Morse y subniveles $M^c = \{f \le c\}$** | Plano horizontal móvil $z = c$ que recorta/colorea la superficie $z = f(x, y)$ para observar cambios de topología al cruzar puntos críticos (mínimos, sillas, máximos), mostrando su **índice de Morse** y la característica de Euler $\chi$. | Detección de $\nabla f = 0$ con `Dual`, clasificación por Hessiana numérica y recorte por uniforme `u_clip_z` en el shader de `glow`. |
+| **Proyección estereográfica y fibración de Hopf** | Mapeo interactivo $S^2 \setminus \{N\} \leftrightarrow \mathbb{R}^2$ (rectas y círculos del plano proyectados sobre la esfera, compactificación por un punto $\infty$) y visualización 3D de círculos enlazados de la **fibración de Hopf** ($S^3 \to S^2$). | Curvas paramétricas 3D + esfera semitransparente con *alpha blending* ya soportado en `Scene3D`. |
+| **Nudos y enlaces en $\mathbb{R}^3$** | Generador de nudos tóricos $(p, q)$ (trébol, figura de ocho, etc.) con *sliders* enteros $p, q$, renderizados como superficies tubulares alrededor de la curva $\gamma(t)$ usando el marco de Frenet–Serret. | Derivadas $\gamma'(t)$ y $\gamma''(t)$ + malla tubular en `mesh_gen.rs`. |
+
+### Prioridad sugerida de implementación
+1. **Nivel 1 (rápido, alto impacto visual):** Proyección estereográfica, deformación del cuadrado $[0,1]^2 \to$ toro/Möbius/Klein y bolas en métricas $L_p$.
+2. **Nivel 2 (cálculo + topología):** Subniveles de Morse $z \le c$ con puntos críticos, número de enrollamiento y homotopías en $\mathbb{R}^2 \setminus \{0\}$.
+3. **Nivel 3 (geometría avanzada):** Nudos tóricos tubulares, espacios recubridores y fibración de Hopf.
