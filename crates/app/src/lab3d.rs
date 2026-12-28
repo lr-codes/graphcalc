@@ -5,7 +5,7 @@
 //! - Volumen e integral doble bajo una superficie o entre dos superficies
 
 use crate::state::{AppState, ParamSlider, SurfaceEntry, SurfaceKind};
-use crate::ui_panel::interval_row;
+use crate::ui_panel::{interval_row, result_card};
 use eframe::egui::{self, Color32, RichText};
 use math_core::{
     build_curtain_from_segments, build_slice_plane_mesh, build_tangent_plane_general,
@@ -130,6 +130,8 @@ pub struct VolumeConfig {
     pub y_max: f64,
     /// Renderizar el volumen como bloque 3D sólido/translúcido completo (tapas + paredes).
     pub show_block: bool,
+    pub block_resolution: usize,
+    pub block_color: [u8; 3],
     pub block_alpha: f32,
     pub isolate_block: bool,
     pub show_walls: bool,
@@ -149,6 +151,8 @@ impl Default for VolumeConfig {
             y_min: -2.0,
             y_max: 2.0,
             show_block: true,
+            block_resolution: 72,
+            block_color: [72, 200, 245],
             block_alpha: 0.72,
             isolate_block: false,
             show_walls: false,
@@ -565,6 +569,12 @@ impl Lab3DState {
         if self.volume.enabled && self.volume.surface_a < surfaces.len() {
             let s1 = &surfaces[self.volume.surface_a];
             let exp1 = explicit_surface_info(s1);
+            let b_res = self.volume.block_resolution;
+            let b_col = [
+                self.volume.block_color[0] as f32 / 255.0,
+                self.volume.block_color[1] as f32 / 255.0,
+                self.volume.block_color[2] as f32 / 255.0,
+            ];
 
             if self.volume.between_two && self.volume.surface_b < surfaces.len() {
                 let s2 = &surfaces[self.volume.surface_b];
@@ -593,11 +603,11 @@ impl Lab3DState {
                             self.volume.x_max,
                             self.volume.y_min,
                             self.volume.y_max,
-                            36,
+                            b_res,
                             &p1,
                         );
                         self.overlay_meshes
-                            .push((block, [0.35, 0.85, 0.58], self.volume.block_alpha));
+                            .push((block, b_col, self.volume.block_alpha));
                     } else if self.volume.show_walls {
                         let walls = build_volume_walls_mesh(
                             f1,
@@ -606,13 +616,12 @@ impl Lab3DState {
                             self.volume.x_max,
                             self.volume.y_min,
                             self.volume.y_max,
-                            36,
+                            b_res,
                             &p1,
                         );
-                        self.overlay_meshes.push((walls, [0.45, 0.85, 0.55], 0.35));
+                        self.overlay_meshes.push((walls, b_col, 0.35));
                     }
                 } else {
-                    // Al menos una superficie es implícita o paramétrica: usar rasterización de mallas
                     let (signed, abs_v, block) = compute_mesh_volume_and_block(
                         &s1.cached_mesh,
                         Some(&s2.cached_mesh),
@@ -620,14 +629,14 @@ impl Lab3DState {
                         self.volume.x_max,
                         self.volume.y_min,
                         self.volume.y_max,
-                        36,
+                        b_res,
                     );
                     self.volume.signed_value = signed;
                     self.volume.abs_value = abs_v;
                     if (self.volume.show_block || self.volume.show_walls) && !block.indices.is_empty()
                     {
                         self.overlay_meshes
-                            .push((block, [0.35, 0.85, 0.58], self.volume.block_alpha));
+                            .push((block, b_col, self.volume.block_alpha));
                     }
                 }
             } else if !self.volume.between_two {
@@ -651,11 +660,11 @@ impl Lab3DState {
                             self.volume.x_max,
                             self.volume.y_min,
                             self.volume.y_max,
-                            36,
+                            b_res,
                             &p1,
                         );
                         self.overlay_meshes
-                            .push((block, [0.28, 0.78, 0.96], self.volume.block_alpha));
+                            .push((block, b_col, self.volume.block_alpha));
                     } else if self.volume.show_walls {
                         let walls = build_volume_walls_mesh(
                             f1,
@@ -664,13 +673,12 @@ impl Lab3DState {
                             self.volume.x_max,
                             self.volume.y_min,
                             self.volume.y_max,
-                            36,
+                            b_res,
                             &p1,
                         );
-                        self.overlay_meshes.push((walls, [0.35, 0.78, 0.98], 0.32));
+                        self.overlay_meshes.push((walls, b_col, 0.32));
                     }
                 } else {
-                    // Superficie implícita o paramétrica (esfera, toro, cono, etc.)
                     let (signed, abs_v, block) = compute_mesh_volume_and_block(
                         &s1.cached_mesh,
                         None,
@@ -678,14 +686,14 @@ impl Lab3DState {
                         self.volume.x_max,
                         self.volume.y_min,
                         self.volume.y_max,
-                        36,
+                        b_res,
                     );
                     self.volume.signed_value = signed;
                     self.volume.abs_value = abs_v;
                     if (self.volume.show_block || self.volume.show_walls) && !block.indices.is_empty()
                     {
                         self.overlay_meshes
-                            .push((block, [0.28, 0.78, 0.96], self.volume.block_alpha));
+                            .push((block, b_col, self.volume.block_alpha));
                     }
                 }
             }
@@ -854,22 +862,26 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 gpu_dirty = true;
             }
 
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.monospace(format!(
-                    "Segmentos:     {}",
-                    state.lab3d.intersection.segments.len()
+            let mut rows = vec![
+                (
+                    "Longitud de arco ∫ ds",
+                    format!("{:.5}", state.lab3d.intersection.arc_length),
+                    Color32::from_rgb(255, 213, 79),
+                ),
+            ];
+            if state.lab3d.intersection.line_integral.is_finite() {
+                rows.push((
+                    "Integral de línea ∫ g ds",
+                    format!("{:.5}", state.lab3d.intersection.line_integral),
+                    Color32::from_rgb(79, 195, 247),
                 ));
-                ui.monospace(format!(
-                    "Longitud ∫ds:  {:.5}",
-                    state.lab3d.intersection.arc_length
-                ));
-                if state.lab3d.intersection.line_integral.is_finite() {
-                    ui.monospace(format!(
-                        "∫_C g ds:      {:.5}",
-                        state.lab3d.intersection.line_integral
-                    ));
-                }
-            });
+            }
+            rows.push((
+                "Segmentos extraídos",
+                format!("{}", state.lab3d.intersection.segments.len()),
+                Color32::from_rgb(148, 163, 184),
+            ));
+            result_card(ui, "RESULTADO INTERSECCIÓN", &rows);
         });
 
     ui.add_space(6.0);
@@ -1044,27 +1056,47 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 if state.lab3d.tangent.point[0].is_finite() {
                     let p = state.lab3d.tangent.point;
                     let n = state.lab3d.tangent.normal;
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.monospace(format!("P₀ = ({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]));
-                        ui.monospace(format!("n  = ({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]));
-                        if kind_tag == 0 {
-                            ui.monospace(format!(
-                                "∇f = ({:.4}, {:.4})  |∇f|={:.4}",
-                                state.lab3d.tangent.fx,
-                                state.lab3d.tangent.fy,
-                                state.lab3d.tangent.grad_mag
-                            ));
-                        } else if kind_tag == 1 {
-                            ui.monospace(format!(
-                                "∇F = ({:.3}, {:.3}, {:.3})",
+                    let third = if kind_tag == 0 {
+                        (
+                            "|∇f|",
+                            format!("{:.5}", state.lab3d.tangent.grad_mag),
+                            Color32::from_rgb(240, 98, 146),
+                        )
+                    } else if kind_tag == 1 {
+                        (
+                            "∇F",
+                            format!(
+                                "({:.2}, {:.2}, {:.2})",
                                 state.lab3d.tangent.fx,
                                 state.lab3d.tangent.fy,
                                 state.lab3d.tangent.fz
-                            ));
-                        } else {
-                            ui.monospace(format!("|r_u × r_v| = {:.4}", state.lab3d.tangent.grad_mag));
-                        }
-                    });
+                            ),
+                            Color32::from_rgb(240, 98, 146),
+                        )
+                    } else {
+                        (
+                            "|r_u × r_v|",
+                            format!("{:.5}", state.lab3d.tangent.grad_mag),
+                            Color32::from_rgb(240, 98, 146),
+                        )
+                    };
+                    result_card(
+                        ui,
+                        "TANGENCIA Y GRADIENTE",
+                        &[
+                            (
+                                "Punto P₀",
+                                format!("({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]),
+                                Color32::from_rgb(79, 195, 247),
+                            ),
+                            (
+                                "Normal n",
+                                format!("({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]),
+                                Color32::from_rgb(255, 213, 79),
+                            ),
+                            third,
+                        ],
+                    );
                 }
             }
         });
@@ -1156,10 +1188,14 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
             if state.lab3d.slice.partial_deriv.is_finite() {
                 let sym = if state.lab3d.slice.fix_y { "∂f/∂x" } else { "∂f/∂y" };
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!("z    = {:.5}", state.lab3d.slice.z_val));
-                    ui.monospace(format!("{sym} = {:.5}", state.lab3d.slice.partial_deriv));
-                });
+                result_card(
+                    ui,
+                    "DERIVADA PARCIAL",
+                    &[
+                        ("Altura z", format!("{:.5}", state.lab3d.slice.z_val), Color32::from_rgb(79, 195, 247)),
+                        (sym, format!("{:.5}", state.lab3d.slice.partial_deriv), Color32::from_rgb(255, 167, 38)),
+                    ],
+                );
             }
         });
 
@@ -1276,18 +1312,39 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 gpu_dirty = true;
             }
 
-            if ui
-                .checkbox(&mut state.lab3d.volume.show_block, "Ver volumen como bloque 3D")
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut state.lab3d.volume.show_block, "Ver volumen como bloque 3D")
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if state.lab3d.volume.show_block
+                    && ui
+                        .color_edit_button_srgb(&mut state.lab3d.volume.block_color)
+                        .on_hover_text("Color del bloque de volumen")
+                        .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+            });
             if state.lab3d.volume.show_block {
                 if ui
                     .add(
+                        egui::Slider::new(&mut state.lab3d.volume.block_resolution, 24..=120)
+                            .text("Resolución"),
+                    )
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .add(
                         egui::Slider::new(&mut state.lab3d.volume.block_alpha, 0.2..=1.0)
-                            .text("Opacidad bloque"),
+                            .text("Opacidad"),
                     )
                     .changed()
                 {
@@ -1312,16 +1369,22 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
             }
 
             if state.lab3d.volume.signed_value.is_finite() {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!(
-                        "∬ con signo: {:.5}",
-                        state.lab3d.volume.signed_value
-                    ));
-                    ui.monospace(format!(
-                        "Volumen |·|: {:.5}",
-                        state.lab3d.volume.abs_value
-                    ));
-                });
+                result_card(
+                    ui,
+                    "RESULTADO DE VOLUMEN",
+                    &[
+                        (
+                            "Integral doble ∬ (con signo)",
+                            format!("{:.5}", state.lab3d.volume.signed_value),
+                            Color32::from_rgb(79, 195, 247),
+                        ),
+                        (
+                            "Volumen total |·|",
+                            format!("{:.5}", state.lab3d.volume.abs_value),
+                            Color32::from_rgb(129, 230, 165),
+                        ),
+                    ],
+                );
             }
         });
 

@@ -27,6 +27,14 @@ pub enum ViewMode {
     Mode3D,
 }
 
+/// Pestaña activa del panel lateral izquierdo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelTab {
+    Formulas,
+    Calculus,
+    View,
+}
+
 /// Tipo de curva 2D editable por el usuario.
 pub enum CurveKind {
     Explicit {
@@ -463,6 +471,7 @@ impl Default for Intersections2DConfig {
 /// Estado principal de GraphCalc (2D + 3D).
 pub struct AppState {
     pub mode: ViewMode,
+    pub panel_tab: PanelTab,
     pub camera_2d: Camera2D,
     pub camera_3d: Camera3D,
     pub color_mode_3d: ColorMode3D,
@@ -483,6 +492,7 @@ impl Default for AppState {
     fn default() -> Self {
         let mut state = Self {
             mode: ViewMode::Mode2D,
+            panel_tab: PanelTab::Formulas,
             camera_2d: Camera2D::default(),
             camera_3d: Camera3D::default(),
             color_mode_3d: ColorMode3D::HeightZ,

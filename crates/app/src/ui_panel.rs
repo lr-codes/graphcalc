@@ -1,9 +1,46 @@
 //! Panel lateral de expresiones 2D/3D, sliders dinámicos y controles didácticos.
 
-use crate::state::{AppState, CurveKind, SurfaceKind, ViewMode};
-use eframe::egui::{self, Color32, RichText};
+use crate::state::{AppState, CurveKind, PanelTab, SurfaceKind, ViewMode};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use math_core::{DualEnv, EvalEnv, RiemannMethod};
 use renderer::{ColorMode3D, ProjectionMode};
+
+/// Tarjeta destacada de alto contraste para mostrar resultados numéricos claros.
+pub fn result_card(ui: &mut egui::Ui, title: &str, rows: &[(&str, String, Color32)]) {
+    ui.add_space(6.0);
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(20, 25, 34))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 70, 92)))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(title)
+                    .small()
+                    .strong()
+                    .color(Color32::from_rgb(148, 163, 184)),
+            );
+            ui.add_space(4.0);
+            for (label, value, color) in rows {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(*label)
+                            .size(13.0)
+                            .color(Color32::from_rgb(203, 213, 225)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(value)
+                                .monospace()
+                                .size(15.0)
+                                .strong()
+                                .color(*color),
+                        );
+                    });
+                });
+            }
+        });
+}
 
 /// Dibuja una fila limpia de intervalo matemático: `var ∈ [ min , max ]`.
 pub fn interval_row(ui: &mut egui::Ui, var: &str, min: &mut f64, max: &mut f64) -> bool {
@@ -43,12 +80,12 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
         .max_width(640.0)
         .resizable(true)
         .show(ctx, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("GraphCalc").strong());
-                ui.add_space(6.0);
-                ui.selectable_value(&mut state.mode, ViewMode::Mode2D, "2D");
-                ui.selectable_value(&mut state.mode, ViewMode::Mode3D, "3D");
+                ui.add_space(8.0);
+                ui.selectable_value(&mut state.mode, ViewMode::Mode2D, "  2D  ");
+                ui.selectable_value(&mut state.mode, ViewMode::Mode3D, "  3D  ");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Reset").on_hover_text("Resetear cámara").clicked() {
@@ -59,37 +96,68 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
                     }
                 });
             });
-            ui.separator();
+            ui.add_space(6.0);
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                match state.mode {
+            // Pestañas principales para mantener el menú limpio y organizado
+            let calc_active = match state.mode {
+                ViewMode::Mode2D => {
+                    state.integral.enabled
+                        || state.tangent.enabled
+                        || (state.intersections_2d.enabled && !state.intersections_2d.points.is_empty())
+                }
+                ViewMode::Mode3D => {
+                    state.lab3d.intersection.enabled
+                        || state.lab3d.volume.enabled
+                        || state.lab3d.tangent.enabled
+                        || state.lab3d.slice.enabled
+                }
+            };
+            let calc_label = if calc_active { "Cálculo •" } else { "Cálculo" };
+
+            ui.columns(3, |cols| {
+                cols[0].vertical_centered_justified(|ui| {
+                    ui.selectable_value(&mut state.panel_tab, PanelTab::Formulas, "Fórmulas");
+                });
+                cols[1].vertical_centered_justified(|ui| {
+                    ui.selectable_value(&mut state.panel_tab, PanelTab::Calculus, calc_label);
+                });
+                cols[2].vertical_centered_justified(|ui| {
+                    ui.selectable_value(&mut state.panel_tab, PanelTab::View, "Vista");
+                });
+            });
+            ui.separator();
+            ui.add_space(4.0);
+
+            egui::ScrollArea::vertical().show(ui, |ui| match state.panel_tab {
+                PanelTab::Formulas => {
+                    match state.mode {
+                        ViewMode::Mode2D => show_curves_section(ui, state),
+                        ViewMode::Mode3D => show_surfaces_section(ui, state),
+                    }
+                    if !state.sliders.is_empty() {
+                        ui.add_space(10.0);
+                        show_sliders_section(ui, state);
+                    }
+                }
+                PanelTab::Calculus => match state.mode {
                     ViewMode::Mode2D => {
-                        show_curves_section(ui, state);
-                        ui.add_space(8.0);
-                        if !state.sliders.is_empty() {
-                            show_sliders_section(ui, state);
-                            ui.add_space(8.0);
-                        }
                         show_intersections_2d_section(ui, state);
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         show_integral_section(ui, state);
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         show_tangent_section(ui, state);
                     }
                     ViewMode::Mode3D => {
-                        show_surfaces_section(ui, state);
-                        ui.add_space(8.0);
-                        if !state.sliders.is_empty() {
-                            show_sliders_section(ui, state);
-                            ui.add_space(8.0);
-                        }
                         crate::lab3d::show_lab3d_panel(ui, state);
-                        ui.add_space(8.0);
-                        show_3d_render_options(ui, state);
                     }
+                },
+                PanelTab::View => {
+                    if state.mode == ViewMode::Mode3D {
+                        show_3d_render_options(ui, state);
+                        ui.add_space(10.0);
+                    }
+                    show_view_options(ui, state);
                 }
-                ui.add_space(8.0);
-                show_view_options(ui, state);
             });
         });
 }
@@ -111,10 +179,8 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
     let mut needs_slider_sync = false;
 
     for (idx, curve) in state.curves.iter_mut().enumerate() {
-        let color = Color32::from_rgb(curve.color[0], curve.color[1], curve.color[2]);
-
         egui::Frame::group(ui.style())
-            .inner_margin(egui::Margin::same(6))
+            .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut curve.visible, "").changed() {
@@ -123,9 +189,8 @@ fn show_curves_section(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                         needs_slider_sync = true;
                     }
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.0, color);
+                    ui.color_edit_button_srgb(&mut curve.color)
+                        .on_hover_text("Cambiar color de la curva");
 
                     let kind_badge = match curve.kind {
                         CurveKind::Explicit {
@@ -386,12 +451,11 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
     let mut to_remove: Option<usize> = None;
     let mut needs_slider_sync = false;
     let mut gpu_dirty = false;
+    let mut color_picked = false;
 
     for (idx, surface) in state.surfaces.iter_mut().enumerate() {
-        let color = Color32::from_rgb(surface.color[0], surface.color[1], surface.color[2]);
-
         egui::Frame::group(ui.style())
-            .inner_margin(egui::Margin::same(6))
+            .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut surface.visible, "").changed() {
@@ -400,9 +464,14 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                         gpu_dirty = true;
                     }
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.0, color);
+                    if ui
+                        .color_edit_button_srgb(&mut surface.color)
+                        .on_hover_text("Cambiar color de la superficie")
+                        .changed()
+                    {
+                        gpu_dirty = true;
+                        color_picked = true;
+                    }
 
                     let kind_badge = match surface.kind {
                         SurfaceKind::Explicit {
@@ -565,6 +634,9 @@ fn show_surfaces_section(ui: &mut egui::Ui, state: &mut AppState) {
     } else {
         if needs_slider_sync {
             state.sync_sliders();
+        }
+        if color_picked {
+            state.color_mode_3d = ColorMode3D::Solid;
         }
         if gpu_dirty {
             state.gpu_surfaces_dirty = true;
@@ -747,15 +819,27 @@ fn show_integral_section(ui: &mut egui::Ui, state: &mut AppState) {
 
             if state.integral.exact_value.is_finite() && state.integral.riemann_value.is_finite() {
                 let err = (state.integral.riemann_value - state.integral.exact_value).abs();
-                ui.add_space(4.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!(
-                        "Riemann (n={}): {:.6}",
-                        state.integral.n, state.integral.riemann_value
-                    ));
-                    ui.monospace(format!("Exacta (GL):     {:.6}", state.integral.exact_value));
-                    ui.monospace(format!("Error |Δ|:       {err:.6}"));
-                });
+                result_card(
+                    ui,
+                    "RESULTADO DE LA INTEGRAL",
+                    &[
+                        (
+                            "Exacta (Gauss-Legendre)",
+                            format!("{:.6}", state.integral.exact_value),
+                            Color32::from_rgb(79, 195, 247),
+                        ),
+                        (
+                            &format!("Riemann (n={})", state.integral.n),
+                            format!("{:.6}", state.integral.riemann_value),
+                            Color32::from_rgb(255, 213, 79),
+                        ),
+                        (
+                            "Error absoluto |Δ|",
+                            format!("{err:.6}"),
+                            Color32::from_rgb(240, 130, 130),
+                        ),
+                    ],
+                );
             }
         });
 }
@@ -822,28 +906,34 @@ fn show_tangent_section(ui: &mut egui::Ui, state: &mut AppState) {
                 let params = state.params_for(expr);
                 let d = expr.eval_dual(&DualEnv::dx(state.tangent.x0).with_params(&params));
                 if d.val.is_finite() && d.der.is_finite() {
-                    ui.add_space(4.0);
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.monospace(format!("f(x₀)  = {:.6}", d.val));
-                        ui.monospace(format!("f'(x₀) = {:.6}", d.der));
-                        if state.tangent.show_secant {
-                            let y1 = expr.eval(
-                                &EvalEnv::x(state.tangent.x0 + state.tangent.dx)
-                                    .with_params(&params),
-                            );
-                            let secant_slope = (y1 - d.val) / state.tangent.dx;
-                            ui.monospace(format!("Secante = {:.6}", secant_slope));
-                        }
-                    });
+                    let mut rows = vec![
+                        ("f(x₀)", format!("{:.6}", d.val), Color32::from_rgb(79, 195, 247)),
+                        ("f'(x₀) (tangente)", format!("{:.6}", d.der), Color32::from_rgb(255, 213, 79)),
+                    ];
+                    if state.tangent.show_secant {
+                        let y1 = expr.eval(
+                            &EvalEnv::x(state.tangent.x0 + state.tangent.dx)
+                                .with_params(&params),
+                        );
+                        let secant_slope = (y1 - d.val) / state.tangent.dx;
+                        rows.push((
+                            "Pendiente secante",
+                            format!("{:.6}", secant_slope),
+                            Color32::from_rgb(240, 98, 146),
+                        ));
+                    }
+                    result_card(ui, "DERIVADA EN x₀", &rows);
                 }
             }
         });
 }
 
 fn show_view_options(ui: &mut egui::Ui, state: &mut AppState) {
-    egui::CollapsingHeader::new(RichText::new("Vista").strong())
-        .default_open(false)
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
+            ui.label(RichText::new("Opciones de vista").strong());
+            ui.add_space(4.0);
             ui.checkbox(&mut state.show_grid, "Mostrar rejilla");
             ui.checkbox(&mut state.show_axes, "Mostrar ejes");
         });
