@@ -32,7 +32,17 @@ pub enum ViewMode {
 pub enum PanelTab {
     Formulas,
     Calculus,
+    Learn,
     View,
+}
+
+/// Subpestaña temática dentro de «Aprender».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnCategory {
+    Calculus,
+    Topology,
+    Odes,
+    DiffGeo,
 }
 
 /// Tipo de curva 2D editable por el usuario.
@@ -472,6 +482,7 @@ impl Default for Intersections2DConfig {
 pub struct AppState {
     pub mode: ViewMode,
     pub panel_tab: PanelTab,
+    pub learn_category: LearnCategory,
     pub camera_2d: Camera2D,
     pub camera_3d: Camera3D,
     pub color_mode_3d: ColorMode3D,
@@ -493,6 +504,7 @@ impl Default for AppState {
         let mut state = Self {
             mode: ViewMode::Mode2D,
             panel_tab: PanelTab::Formulas,
+            learn_category: LearnCategory::Calculus,
             camera_2d: Camera2D::default(),
             camera_3d: Camera3D::default(),
             color_mode_3d: ColorMode3D::HeightZ,

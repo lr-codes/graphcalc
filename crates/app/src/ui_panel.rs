@@ -114,7 +114,7 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
             };
             let calc_label = if calc_active { "Cálculo •" } else { "Cálculo" };
 
-            ui.columns(3, |cols| {
+            ui.columns(4, |cols| {
                 cols[0].vertical_centered_justified(|ui| {
                     ui.selectable_value(&mut state.panel_tab, PanelTab::Formulas, "Fórmulas");
                 });
@@ -122,6 +122,9 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
                     ui.selectable_value(&mut state.panel_tab, PanelTab::Calculus, calc_label);
                 });
                 cols[2].vertical_centered_justified(|ui| {
+                    ui.selectable_value(&mut state.panel_tab, PanelTab::Learn, "Aprender");
+                });
+                cols[3].vertical_centered_justified(|ui| {
                     ui.selectable_value(&mut state.panel_tab, PanelTab::View, "Vista");
                 });
             });
@@ -151,6 +154,9 @@ pub fn show_side_panel(ctx: &egui::Context, state: &mut AppState) {
                         crate::lab3d::show_lab3d_panel(ui, state);
                     }
                 },
+                PanelTab::Learn => {
+                    crate::learn::show_learn_panel(ui, state);
+                }
                 PanelTab::View => {
                     if state.mode == ViewMode::Mode3D {
                         show_3d_render_options(ui, state);
@@ -680,7 +686,7 @@ fn show_3d_render_options(ui: &mut egui::Ui, state: &mut AppState) {
         });
 }
 
-fn show_sliders_section(ui: &mut egui::Ui, state: &mut AppState) {
+pub(crate) fn show_sliders_section(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CollapsingHeader::new(RichText::new("Parámetros (Sliders)").strong())
         .default_open(true)
         .show(ui, |ui| {

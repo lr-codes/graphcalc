@@ -1,6 +1,7 @@
 //! Punto de entrada nativo y WebAssembly de GraphCalc con `eframe` + `egui` + `glow`.
 
 mod lab3d;
+mod learn;
 mod state;
 mod ui_panel;
 mod viewport_2d;
