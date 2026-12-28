@@ -26,6 +26,9 @@ pub struct Tangent3DConfig {
     pub v0: f64,
     pub plane_size: f32,
     pub show_normal: bool,
+    /// Vector de máxima subida sobre el plano tangente: `(fx, fy, fx^2 + fy^2)` desde `P0`.
+    pub show_ascent_on_surface: bool,
+    /// Proyección del gradiente `grad f = (fx, fy)` en el plano `z = 0`.
     pub show_gradient: bool,
     pub point: [f64; 3],
     pub normal: [f64; 3],
@@ -47,6 +50,7 @@ impl Default for Tangent3DConfig {
             v0: 0.8,
             plane_size: 1.4,
             show_normal: true,
+            show_ascent_on_surface: true,
             show_gradient: true,
             point: [f64::NAN; 3],
             normal: [0.0, 0.0, 1.0],
@@ -281,6 +285,26 @@ impl Lab3DState {
                                 );
                             }
 
+                            if self.tangent.show_ascent_on_surface {
+                                // Dirección de máxima subida pegada al plano tangente: (fx, fy, fx^2 + fy^2)
+                                let ascent = glam::Vec3::new(
+                                    fx as f32,
+                                    fy as f32,
+                                    (fx * fx + fy * fy) as f32,
+                                );
+                                if ascent.length() > 1e-5 {
+                                    let vis = ascent.normalize_or_zero()
+                                        * (ascent.length().clamp(0.7, 2.0));
+                                    let tip = (glam::Vec3::from(p0) + vis).to_array();
+                                    push_arrow_3d(
+                                        &mut self.overlay_lines,
+                                        p0,
+                                        tip,
+                                        [0.30, 0.95, 0.65, 1.0],
+                                    );
+                                }
+                            }
+
                             if self.tangent.show_gradient {
                                 let g_base = [p0[0], p0[1], 0.01];
                                 let g_vec = glam::Vec3::new(fx as f32, fy as f32, 0.0);
@@ -300,7 +324,7 @@ impl Lab3DState {
                                 self.overlay_lines.push(OverlayLine {
                                     a: [p0[0], p0[1], 0.0],
                                     b: p0,
-                                    color: [0.98, 0.38, 0.62, 0.6],
+                                    color: [0.98, 0.38, 0.62, 0.28],
                                 });
                             }
                         }
@@ -941,8 +965,8 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
         .map(|(i, s)| (i, surface_label(s)))
         .collect();
 
-    // --- 1. Intersección S1 ∩ S2 e integral de línea ---
-    egui::CollapsingHeader::new(RichText::new("Intersección S₁ ∩ S₂ e integral").strong())
+    // --- 1. Intersección S1 y S2 e integral de línea ---
+    egui::CollapsingHeader::new(RichText::new("Intersección (S₁ y S₂) e integral").strong())
         .default_open(false)
         .show(ui, |ui| {
             if ui
@@ -1086,7 +1110,7 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
     ui.add_space(6.0);
 
     // --- 2. Plano tangente, normal y gradiente (TODAS las superficies) ---
-    egui::CollapsingHeader::new(RichText::new("Plano tangente y gradiente ∇f").strong())
+    egui::CollapsingHeader::new(RichText::new("Plano tangente y gradiente").strong())
         .default_open(false)
         .show(ui, |ui| {
             if ui
@@ -1239,9 +1263,20 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     lab_dirty = true;
                     gpu_dirty = true;
                 }
+                if kind_tag == 0
+                    && ui
+                        .checkbox(
+                            &mut state.lab3d.tangent.show_ascent_on_surface,
+                            "Máxima subida sobre superficie (verde)",
+                        )
+                        .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
                 let grad_lbl = match kind_tag {
-                    0 => "Flecha gradiente ∇f (en z=0)",
-                    1 => "Flecha gradiente ∇F (en P₀)",
+                    0 => "Gradiente grad(f) en plano z=0 (rosa)",
+                    1 => "Gradiente 3D grad(F) en P₀ (rosa)",
                     _ => "Vectores tangentes r_u y r_v",
                 };
                 if ui
@@ -1257,13 +1292,13 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     let n = state.lab3d.tangent.normal;
                     let third = if kind_tag == 0 {
                         (
-                            "|∇f|",
+                            "|grad(f)|",
                             format!("{:.5}", state.lab3d.tangent.grad_mag),
                             Color32::from_rgb(240, 98, 146),
                         )
                     } else if kind_tag == 1 {
                         (
-                            "∇F",
+                            "grad(F)",
                             format!(
                                 "({:.2}, {:.2}, {:.2})",
                                 state.lab3d.tangent.fx,
@@ -1460,11 +1495,11 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
     ui.add_space(6.0);
 
     // --- 4. Volumen e integral doble (bajo/interior o entre CUALQUIER par de superficies) ---
-    egui::CollapsingHeader::new(RichText::new("Volumen / Integral doble ∬").strong())
+    egui::CollapsingHeader::new(RichText::new("Volumen e integral doble").strong())
         .default_open(false)
         .show(ui, |ui| {
             if ui
-                .checkbox(&mut state.lab3d.volume.enabled, "Calcular volumen ∬_D")
+                .checkbox(&mut state.lab3d.volume.enabled, "Calcular volumen")
                 .changed()
             {
                 lab_dirty = true;
@@ -1632,7 +1667,7 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     "RESULTADO DE VOLUMEN",
                     &[
                         (
-                            "Integral doble ∬ (con signo)",
+                            "Integral doble (con signo)",
                             format!("{:.5}", state.lab3d.volume.signed_value),
                             Color32::from_rgb(79, 195, 247),
                         ),

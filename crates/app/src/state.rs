@@ -854,7 +854,7 @@ impl AppState {
                         &cb.cached_segments,
                         dedup_tol,
                     );
-                    let pair_label = format!("{} ∩ {}", ca.label(), cb.label());
+                    let pair_label = format!("{} y {}", ca.label(), cb.label());
 
                     let exp_a = ca.explicit_compiled();
                     let exp_b = cb.explicit_compiled();
@@ -886,7 +886,7 @@ impl AppState {
                     } else {
                         find_x_intercepts(&c.cached_segments, None, dedup_tol)
                     };
-                    let lbl = format!("{} ∩ eje X", c.label());
+                    let lbl = format!("{} (eje X)", c.label());
                     for pt in roots {
                         self.intersections_2d.points.push(Intersection2D {
                             point: pt,

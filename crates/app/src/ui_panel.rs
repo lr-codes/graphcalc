@@ -42,11 +42,11 @@ pub fn result_card(ui: &mut egui::Ui, title: &str, rows: &[(&str, String, Color3
         });
 }
 
-/// Dibuja una fila limpia de intervalo matemático: `var ∈ [ min , max ]`.
+/// Dibuja una fila limpia de intervalo matemático: `var: [ min , max ]`.
 pub fn interval_row(ui: &mut egui::Ui, var: &str, min: &mut f64, max: &mut f64) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{var} ∈ [")).monospace().small());
+        ui.label(RichText::new(format!("{var}: [")).monospace().small());
         let drag_min = egui::DragValue::new(min)
             .speed(0.1)
             .max_decimals(3)
@@ -652,7 +652,7 @@ fn show_3d_render_options(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label("Color:");
                 let mode_name = |m: ColorMode3D| match m {
                     ColorMode3D::HeightZ => "Altura (Z)",
-                    ColorMode3D::Slope => "Pendiente |∇f|",
+                    ColorMode3D::Slope => "Pendiente |grad f|",
                     ColorMode3D::Solid => "Color sólido",
                 };
                 egui::ComboBox::from_id_salt("color_mode_3d")

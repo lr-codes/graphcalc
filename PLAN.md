@@ -198,3 +198,27 @@ El motor actual (`CompiledExpr` sin asignaciones en heap + diferenciación autom
 | **Curvatura Gaussiana ($K$) y Media ($H$)** | Nuevo modo de color 3D que pinta cualquier superficie según $K > 0$ (elíptica), $K = 0$ (parabólica) o $K < 0$ (hiperbólica). | Primera y Segunda Forma Fundamental en `mesh_gen.rs` guardadas en `Vertex3D.scalar`. |
 | **Transporte paralelo y holonomía** | Deslizar un vector tangente a lo largo de un lazo cerrado sobre una superficie (e.g. triángulo esférico) y medir el ángulo de rotación final ($\Delta\alpha = \iint K\,dA$). | Integración RK4 de la ecuación de transporte paralelo $\dot{V}^k + \Gamma^k_{ij}\dot{u}^i V^j = 0$ + `push_arrow_3d`. |
 | **Marco de Frenet–Serret $(\vec{T}, \vec{N}, \vec{B})$** | Triedro móvil ortonormal, curvatura $\kappa$, torsión $\tau$ y círculo osculador animado a lo largo de cualquier curva 3D. | Derivadas sucesivas + `push_arrow_3d` y círculo en `OverlayLine`. |
+
+---
+
+## 12. Modo «Aprender» — Arquitectura Pedagógica por Pestañas
+
+El objetivo final de GraphCalc es convertirse en un **entorno interactivo de aprendizaje visual de matemáticas**, donde cada concepto pueda **leerse formalmente y manipularse en directo** en el visor 2D/3D.
+
+### Estructura de navegación principal
+El panel lateral se organiza en 4 pestañas de primer nivel:
+1. **`Fórmulas`**: editor libre de curvas 2D, superficies 3D (explícitas, implícitas, paramétricas) y *sliders* de parámetros.
+2. **`Cálculo`**: herramientas analíticas activas sobre las figuras del usuario (intersecciones, integrales, volúmenes en bloque 3D, tangentes, derivadas parciales, gradientes).
+3. **`Aprender`**: biblioteca guiada por disciplinas matemáticas con subpestañas temáticas:
+   - **Cálculo** (límites, secante $\to$ tangente, sumas de Riemann $\to$ integral, derivadas parciales, plano tangente, gradiente y máxima pendiente, integrales de línea y dobles).
+   - **Topología** (espacios métricos y bolas $B_\varepsilon$ en $L_p$, interior/clausura/frontera, topología cociente $[0,1]^2 \to$ toro/Möbius/Klein, orientabilidad, homotopías y $\pi_1$, teoría de Morse, proyección estereográfica y nudos).
+   - **EDOs** (campos de pendientes, teoremas de existencia/unicidad, retratos de fase 2D, estabilidad de equilibrios, osciladores de 2.º orden y caos en 3D).
+   - **Geometría Diferencial** (curvas 3D y marco de Frenet–Serret, Primera/Segunda Forma Fundamental, curvatura Gaussiana $K$ y media $H$, geodésicas y transporte paralelo/holonomía).
+4. **`Vista`**: configuración de cámara, rejilla, ejes, mapa de colores y proyección.
+
+### Formato estándar de cada ficha dentro de «Aprender»
+Cada concepto incluido en las subpestañas de **Aprender** seguirá una estructura didáctica uniforme:
+1. **Definición formal:** enunciado matemático preciso (hipótesis, fórmula y significado geométrico).
+2. **Intuición visual:** explicación breve en lenguaje claro de qué representa la gráfica.
+3. **Botón «Ver en escena»:** carga automáticamente en el visor 2D/3D la figura, el dominio, la cámara óptima y los *sliders* preparados para explorar ese concepto.
+4. **Experimento guiado:** indicaciones cortas de qué mover (p. ej. *«Acerca $\Delta x \to 0$ para ver la secante convertirse en tangente»* o *«Cambia el ángulo $\theta$ para lanzar distintas geodésicas sobre el toro»*).
