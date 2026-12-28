@@ -61,12 +61,16 @@ impl Default for Tangent3DConfig {
 pub struct PartialSliceConfig {
     pub enabled: bool,
     pub surface_idx: usize,
-    /// `true` fija `y = slice_val` (muestra ∂f/∂x); `false` fija `x = slice_val` (muestra ∂f/∂y).
+    /// En explícita/implícita: `true` fija `y = slice_val` (∂/∂x), `false` fija `x = slice_val` (∂/∂y).
+    /// En paramétrica r(u, v): `true` fija `v = slice_val` (curva en u, ∂r/∂u), `false` fija `u = slice_val` (curva en v, ∂r/∂v).
     pub fix_y: bool,
     pub slice_val: f64,
     pub point_val: f64,
     pub z_val: f64,
     pub partial_deriv: f64,
+    /// Vector derivada parcial `∂r/∂u` o `∂r/∂v` para superficies paramétricas.
+    pub partial_vec: [f64; 3],
+    pub point_3d: [f64; 3],
 }
 
 impl Default for PartialSliceConfig {
@@ -79,6 +83,8 @@ impl Default for PartialSliceConfig {
             point_val: 1.0,
             z_val: f64::NAN,
             partial_deriv: f64::NAN,
+            partial_vec: [f64::NAN; 3],
+            point_3d: [f64::NAN; 3],
         }
     }
 }
@@ -456,67 +462,268 @@ impl Lab3DState {
             }
         }
 
-        // 2. Derivadas parciales: plano de corte + curva resaltada + recta tangente
+        // 2. Derivadas parciales: funciona con TODAS las superficies (explícita, implícita y paramétrica)
         if self.slice.enabled {
-            if let Some((expr, x_min, x_max, y_min, y_max)) = surfaces
-                .get(self.slice.surface_idx)
-                .and_then(explicit_surface_info)
-            {
-                let params = resolve_params(expr, sliders);
-                let (lo, hi) = if self.slice.fix_y {
-                    (x_min, x_max)
-                } else {
-                    (y_min, y_max)
-                };
-                let slice_plane = build_slice_plane_mesh(
-                    self.slice.fix_y,
-                    self.slice.slice_val as f32,
-                    lo as f32,
-                    hi as f32,
-                    -3.5,
-                    3.5,
-                );
-                self.overlay_meshes
-                    .push((slice_plane, [0.35, 0.78, 0.98], 0.22));
+            self.slice.z_val = f64::NAN;
+            self.slice.partial_deriv = f64::NAN;
+            self.slice.partial_vec = [f64::NAN; 3];
+            self.slice.point_3d = [f64::NAN; 3];
 
-                let curve_segs = sample_slice_curve_3d(
-                    expr,
-                    self.slice.fix_y,
-                    self.slice.slice_val,
-                    lo,
-                    hi,
-                    140,
-                    &params,
-                );
-                for (a, b) in curve_segs {
-                    self.overlay_lines.push(OverlayLine {
-                        a,
-                        b,
-                        color: [0.25, 0.95, 1.0, 1.0],
-                    });
-                }
+            if let Some(surface) = surfaces.get(self.slice.surface_idx) {
+                match &surface.kind {
+                    SurfaceKind::Explicit {
+                        is_implicit: false,
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        compiled: Ok(expr),
+                        ..
+                    } => {
+                        let params = resolve_params(expr, sliders);
+                        let (lo, hi) = if self.slice.fix_y {
+                            (*x_min, *x_max)
+                        } else {
+                            (*y_min, *y_max)
+                        };
+                        let slice_plane = build_slice_plane_mesh(
+                            self.slice.fix_y,
+                            self.slice.slice_val as f32,
+                            lo as f32,
+                            hi as f32,
+                            -3.5,
+                            3.5,
+                        );
+                        self.overlay_meshes
+                            .push((slice_plane, [0.35, 0.78, 0.98], 0.22));
 
-                let (px, py) = if self.slice.fix_y {
-                    (self.slice.point_val, self.slice.slice_val)
-                } else {
-                    (self.slice.slice_val, self.slice.point_val)
-                };
-                let (z, fx, fy) = expr.gradient_2d(px, py, &params);
-                let slope = if self.slice.fix_y { fx } else { fy };
-                self.slice.z_val = z;
-                self.slice.partial_deriv = slope;
+                        let curve_segs = sample_slice_curve_3d(
+                            expr,
+                            self.slice.fix_y,
+                            self.slice.slice_val,
+                            lo,
+                            hi,
+                            140,
+                            &params,
+                        );
+                        for (a, b) in curve_segs {
+                            self.overlay_lines.push(OverlayLine {
+                                a,
+                                b,
+                                color: [0.25, 0.95, 1.0, 1.0],
+                            });
+                        }
 
-                if z.is_finite() && slope.is_finite() {
-                    let p0 = [px as f32, py as f32, z as f32];
-                    let dir = if self.slice.fix_y {
-                        glam::Vec3::new(1.0, 0.0, slope as f32)
-                    } else {
-                        glam::Vec3::new(0.0, 1.0, slope as f32)
+                        let (px, py) = if self.slice.fix_y {
+                            (self.slice.point_val, self.slice.slice_val)
+                        } else {
+                            (self.slice.slice_val, self.slice.point_val)
+                        };
+                        let (z, fx, fy) = expr.gradient_2d(px, py, &params);
+                        let slope = if self.slice.fix_y { fx } else { fy };
+                        self.slice.z_val = z;
+                        self.slice.partial_deriv = slope;
+                        self.slice.point_3d = [px, py, z];
+
+                        if z.is_finite() && slope.is_finite() {
+                            let p0 = [px as f32, py as f32, z as f32];
+                            let dir = if self.slice.fix_y {
+                                glam::Vec3::new(1.0, 0.0, slope as f32)
+                            } else {
+                                glam::Vec3::new(0.0, 1.0, slope as f32)
+                            }
+                            .normalize_or_zero();
+                            let a = (glam::Vec3::from(p0) - dir * 1.4).to_array();
+                            let b = (glam::Vec3::from(p0) + dir * 1.6).to_array();
+                            push_arrow_3d(&mut self.overlay_lines, a, b, [1.0, 0.62, 0.20, 1.0]);
+                        }
                     }
-                    .normalize_or_zero();
-                    let a = (glam::Vec3::from(p0) - dir * 1.4).to_array();
-                    let b = (glam::Vec3::from(p0) + dir * 1.6).to_array();
-                    push_arrow_3d(&mut self.overlay_lines, a, b, [1.0, 0.62, 0.20, 1.0]);
+                    SurfaceKind::Explicit {
+                        is_implicit: true,
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        z_min,
+                        z_max,
+                        compiled: Ok(expr),
+                        ..
+                    } => {
+                        let params = resolve_params(expr, sliders);
+                        let (lo, hi) = if self.slice.fix_y {
+                            (*x_min, *x_max)
+                        } else {
+                            (*y_min, *y_max)
+                        };
+                        let slice_plane = build_slice_plane_mesh(
+                            self.slice.fix_y,
+                            self.slice.slice_val as f32,
+                            lo as f32,
+                            hi as f32,
+                            *z_min as f32,
+                            *z_max as f32,
+                        );
+                        let cut_segs =
+                            sample_intersection_meshes(&surface.cached_mesh, &slice_plane);
+                        self.overlay_meshes
+                            .push((slice_plane, [0.35, 0.78, 0.98], 0.22));
+                        for &(a, b) in &cut_segs {
+                            self.overlay_lines.push(OverlayLine {
+                                a,
+                                b,
+                                color: [0.25, 0.95, 1.0, 1.0],
+                            });
+                        }
+
+                        // Elegir el punto de corte más cercano a point_val en la curva de corte
+                        if let Some(best) = cut_segs
+                            .iter()
+                            .map(|(a, b)| {
+                                [
+                                    0.5 * (a[0] + b[0]),
+                                    0.5 * (a[1] + b[1]),
+                                    0.5 * (a[2] + b[2]),
+                                ]
+                            })
+                            .min_by(|p, q| {
+                                let dp = if self.slice.fix_y {
+                                    (p[0] as f64 - self.slice.point_val).abs()
+                                } else {
+                                    (p[1] as f64 - self.slice.point_val).abs()
+                                };
+                                let dq = if self.slice.fix_y {
+                                    (q[0] as f64 - self.slice.point_val).abs()
+                                } else {
+                                    (q[1] as f64 - self.slice.point_val).abs()
+                                };
+                                dp.total_cmp(&dq)
+                            })
+                        {
+                            let (_, fx, fy, fz) = expr.gradient_3d(
+                                best[0] as f64,
+                                best[1] as f64,
+                                best[2] as f64,
+                                &params,
+                            );
+                            self.slice.point_3d =
+                                [best[0] as f64, best[1] as f64, best[2] as f64];
+                            self.slice.z_val = best[2] as f64;
+                            if fz.abs() > 1e-8 && fx.is_finite() && fy.is_finite() && fz.is_finite()
+                            {
+                                let slope = if self.slice.fix_y { -fx / fz } else { -fy / fz };
+                                self.slice.partial_deriv = slope;
+                                let dir = if self.slice.fix_y {
+                                    glam::Vec3::new(1.0, 0.0, slope as f32)
+                                } else {
+                                    glam::Vec3::new(0.0, 1.0, slope as f32)
+                                }
+                                .normalize_or_zero();
+                                let a = (glam::Vec3::from(best) - dir * 1.4).to_array();
+                                let b = (glam::Vec3::from(best) + dir * 1.6).to_array();
+                                push_arrow_3d(
+                                    &mut self.overlay_lines,
+                                    a,
+                                    b,
+                                    [1.0, 0.62, 0.20, 1.0],
+                                );
+                            }
+                        }
+                    }
+                    SurfaceKind::Parametric {
+                        u_min,
+                        u_max,
+                        v_min,
+                        v_max,
+                        compiled_x: Ok(ex),
+                        compiled_y: Ok(ey),
+                        compiled_z: Ok(ez),
+                        ..
+                    } => {
+                        // Curva coordenada sobre r(u, v):
+                        // fix_y == true => fijar v = slice_val, variar u (curva u y vector ∂r/∂u)
+                        // fix_y == false => fijar u = slice_val, variar v (curva v y vector ∂r/∂v)
+                        let px = resolve_params(ex, sliders);
+                        let py = resolve_params(ey, sliders);
+                        let pz = resolve_params(ez, sliders);
+
+                        let (lo, hi) = if self.slice.fix_y {
+                            (*u_min, *u_max)
+                        } else {
+                            (*v_min, *v_max)
+                        };
+                        let samples = 140usize;
+                        let step = (hi - lo) / ((samples - 1) as f64);
+                        let mut prev: Option<[f32; 3]> = None;
+
+                        for i in 0..samples {
+                            let t = lo + (i as f64) * step;
+                            let (u, v) = if self.slice.fix_y {
+                                (t, self.slice.slice_val)
+                            } else {
+                                (self.slice.slice_val, t)
+                            };
+                            let env_x = math_core::EvalEnv::uv(u, v).with_params(&px);
+                            let env_y = math_core::EvalEnv::uv(u, v).with_params(&py);
+                            let env_z = math_core::EvalEnv::uv(u, v).with_params(&pz);
+                            let x = ex.eval(&env_x);
+                            let y = ey.eval(&env_y);
+                            let z = ez.eval(&env_z);
+                            if x.is_finite() && y.is_finite() && z.is_finite() {
+                                let p = [x as f32, y as f32, z as f32];
+                                if let Some(a) = prev {
+                                    self.overlay_lines.push(OverlayLine {
+                                        a,
+                                        b: p,
+                                        color: [0.25, 0.95, 1.0, 1.0],
+                                    });
+                                }
+                                prev = Some(p);
+                            } else {
+                                prev = None;
+                            }
+                        }
+
+                        // Vector derivada parcial exacta en (u0, v0)
+                        let (u0, v0) = if self.slice.fix_y {
+                            (self.slice.point_val, self.slice.slice_val)
+                        } else {
+                            (self.slice.slice_val, self.slice.point_val)
+                        };
+                        let (dx, dy, dz) = if self.slice.fix_y {
+                            (
+                                ex.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&px)),
+                                ey.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&py)),
+                                ez.eval_dual(&DualEnv::du_uv(u0, v0).with_params(&pz)),
+                            )
+                        } else {
+                            (
+                                ex.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&px)),
+                                ey.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&py)),
+                                ez.eval_dual(&DualEnv::dv_uv(u0, v0).with_params(&pz)),
+                            )
+                        };
+
+                        if dx.val.is_finite() && dy.val.is_finite() && dz.val.is_finite() {
+                            let mag = (dx.der * dx.der + dy.der * dy.der + dz.der * dz.der).sqrt();
+                            self.slice.point_3d = [dx.val, dy.val, dz.val];
+                            self.slice.z_val = dz.val;
+                            self.slice.partial_vec = [dx.der, dy.der, dz.der];
+                            self.slice.partial_deriv = mag;
+
+                            let p0 = [dx.val as f32, dy.val as f32, dz.val as f32];
+                            let v_raw = glam::Vec3::new(dx.der as f32, dy.der as f32, dz.der as f32);
+                            let v_vis = if v_raw.length() > 2.2 {
+                                v_raw.normalize_or_zero() * 2.2
+                            } else if v_raw.length() < 0.6 && v_raw.length() > 1e-6 {
+                                v_raw.normalize_or_zero() * 1.2
+                            } else {
+                                v_raw
+                            };
+                            let tip = (glam::Vec3::from(p0) + v_vis).to_array();
+                            push_arrow_3d(&mut self.overlay_lines, p0, tip, [1.0, 0.62, 0.20, 1.0]);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -731,14 +938,6 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
         .surfaces
         .iter()
         .enumerate()
-        .map(|(i, s)| (i, surface_label(s)))
-        .collect();
-
-    let explicit_surfaces: Vec<(usize, String)> = state
-        .surfaces
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| explicit_surface_info(s).is_some())
         .map(|(i, s)| (i, surface_label(s)))
         .collect();
 
@@ -1103,12 +1302,12 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.add_space(6.0);
 
-    // --- 3. Derivadas parciales (plano de corte) ---
-    egui::CollapsingHeader::new(RichText::new("Derivadas parciales (corte)").strong())
+    // --- 3. Derivadas parciales (TODAS las superficies: explícita, implícita y paramétrica) ---
+    egui::CollapsingHeader::new(RichText::new("Derivadas parciales (corte / curva)").strong())
         .default_open(false)
         .show(ui, |ui| {
             if ui
-                .checkbox(&mut state.lab3d.slice.enabled, "Mostrar plano de corte")
+                .checkbox(&mut state.lab3d.slice.enabled, "Mostrar derivada parcial")
                 .changed()
             {
                 lab_dirty = true;
@@ -1117,28 +1316,21 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
             if !state.lab3d.slice.enabled {
                 return;
             }
-            if explicit_surfaces.is_empty() {
-                ui.label(RichText::new("Añade una superficie explícita z = f(x, y).").weak());
+            if all_surfaces.is_empty() {
+                ui.label(RichText::new("Añade una superficie 3D.").weak());
                 return;
             }
-            if !explicit_surfaces
-                .iter()
-                .any(|(i, _)| *i == state.lab3d.slice.surface_idx)
-            {
-                state.lab3d.slice.surface_idx = explicit_surfaces[0].0;
+            if state.lab3d.slice.surface_idx >= all_surfaces.len() {
+                state.lab3d.slice.surface_idx = 0;
                 lab_dirty = true;
             }
 
-            let sel = explicit_surfaces
-                .iter()
-                .find(|(i, _)| *i == state.lab3d.slice.surface_idx)
-                .map(|(_, l)| l.as_str())
-                .unwrap_or("");
+            let sel = all_surfaces[state.lab3d.slice.surface_idx].1.as_str();
             egui::ComboBox::from_id_salt("slice_surface")
                 .selected_text(sel)
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for (i, lbl) in &explicit_surfaces {
+                    for (i, lbl) in &all_surfaces {
                         if ui
                             .selectable_value(&mut state.lab3d.slice.surface_idx, *i, lbl)
                             .changed()
@@ -1149,53 +1341,119 @@ pub fn show_lab3d_panel(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 });
 
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_value(&mut state.lab3d.slice.fix_y, true, "y = y₀ (∂f/∂x)")
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
-                }
-                if ui
-                    .selectable_value(&mut state.lab3d.slice.fix_y, false, "x = x₀ (∂f/∂y)")
-                    .changed()
-                {
-                    lab_dirty = true;
-                    gpu_dirty = true;
+            let surface_bounds = state.surfaces.get(state.lab3d.slice.surface_idx).map(|s| {
+                match &s.kind {
+                    SurfaceKind::Explicit {
+                        x_min,
+                        x_max,
+                        y_min,
+                        y_max,
+                        ..
+                    } => (false, *x_min, *x_max, *y_min, *y_max),
+                    SurfaceKind::Parametric {
+                        u_min,
+                        u_max,
+                        v_min,
+                        v_max,
+                        ..
+                    } => (true, *u_min, *u_max, *v_min, *v_max),
                 }
             });
 
-            let (plane_lbl, pt_lbl) = if state.lab3d.slice.fix_y {
-                ("y₀", "x₀")
-            } else {
-                ("x₀", "y₀")
-            };
-            if ui
-                .add(egui::Slider::new(&mut state.lab3d.slice.slice_val, -4.0..=4.0).text(plane_lbl))
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
-            if ui
-                .add(egui::Slider::new(&mut state.lab3d.slice.point_val, -4.0..=4.0).text(pt_lbl))
-                .changed()
-            {
-                lab_dirty = true;
-                gpu_dirty = true;
-            }
+            if let Some((is_param, a0, a1, b0, b1)) = surface_bounds {
+                let (opt_a, opt_b) = if is_param {
+                    ("v = v₀ (∂r/∂u)", "u = u₀ (∂r/∂v)")
+                } else {
+                    ("y = y₀ (∂z/∂x)", "x = x₀ (∂z/∂y)")
+                };
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_value(&mut state.lab3d.slice.fix_y, true, opt_a)
+                        .changed()
+                    {
+                        lab_dirty = true;
+                        gpu_dirty = true;
+                    }
+                    if ui
+                        .selectable_value(&mut state.lab3d.slice.fix_y, false, opt_b)
+                        .changed()
+                    {
+                        lab_dirty = true;
+                        gpu_dirty = true;
+                    }
+                });
 
-            if state.lab3d.slice.partial_deriv.is_finite() {
-                let sym = if state.lab3d.slice.fix_y { "∂f/∂x" } else { "∂f/∂y" };
-                result_card(
-                    ui,
-                    "DERIVADA PARCIAL",
-                    &[
-                        ("Altura z", format!("{:.5}", state.lab3d.slice.z_val), Color32::from_rgb(79, 195, 247)),
-                        (sym, format!("{:.5}", state.lab3d.slice.partial_deriv), Color32::from_rgb(255, 167, 38)),
-                    ],
-                );
+                let (plane_lbl, pt_lbl, slice_range, pt_range) = if is_param {
+                    if state.lab3d.slice.fix_y {
+                        ("v₀", "u₀", b0..=b1, a0..=a1)
+                    } else {
+                        ("u₀", "v₀", a0..=a1, b0..=b1)
+                    }
+                } else if state.lab3d.slice.fix_y {
+                    ("y₀", "x₀", b0..=b1, a0..=a1)
+                } else {
+                    ("x₀", "y₀", a0..=a1, b0..=b1)
+                };
+
+                if ui
+                    .add(egui::Slider::new(&mut state.lab3d.slice.slice_val, slice_range).text(plane_lbl))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+                if ui
+                    .add(egui::Slider::new(&mut state.lab3d.slice.point_val, pt_range).text(pt_lbl))
+                    .changed()
+                {
+                    lab_dirty = true;
+                    gpu_dirty = true;
+                }
+
+                if is_param && state.lab3d.slice.partial_vec[0].is_finite() {
+                    let sym = if state.lab3d.slice.fix_y { "∂r/∂u" } else { "∂r/∂v" };
+                    let v = state.lab3d.slice.partial_vec;
+                    let p = state.lab3d.slice.point_3d;
+                    result_card(
+                        ui,
+                        "DERIVADA PARCIAL PARAMÉTRICA",
+                        &[
+                            (
+                                "Punto r(u₀,v₀)",
+                                format!("({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]),
+                                Color32::from_rgb(79, 195, 247),
+                            ),
+                            (
+                                sym,
+                                format!("({:.3}, {:.3}, {:.3})", v[0], v[1], v[2]),
+                                Color32::from_rgb(255, 167, 38),
+                            ),
+                            (
+                                &format!("|{sym}|"),
+                                format!("{:.5}", state.lab3d.slice.partial_deriv),
+                                Color32::from_rgb(129, 230, 165),
+                            ),
+                        ],
+                    );
+                } else if state.lab3d.slice.partial_deriv.is_finite() {
+                    let sym = if state.lab3d.slice.fix_y { "∂z/∂x" } else { "∂z/∂y" };
+                    result_card(
+                        ui,
+                        "DERIVADA PARCIAL",
+                        &[
+                            (
+                                "Altura z",
+                                format!("{:.5}", state.lab3d.slice.z_val),
+                                Color32::from_rgb(79, 195, 247),
+                            ),
+                            (
+                                sym,
+                                format!("{:.5}", state.lab3d.slice.partial_deriv),
+                                Color32::from_rgb(255, 167, 38),
+                            ),
+                        ],
+                    );
+                }
             }
         });
 

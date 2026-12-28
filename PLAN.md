@@ -158,6 +158,7 @@ Herramientas a instalar antes de empezar:
 - [x] **Fase 5 — Empaquetado Nativo + Web/WASM:** Configurar `trunk`, optimizar tamaño WASM, añadir soporte PWA y publicar en alojamiento estático.
 - [ ] **Fase 6 — Pulido móvil:** Gestos multitáctiles, layout vertical adaptativo y teclado matemático táctil propio.
 - [ ] **Fase 7 — Laboratorio de topología visual (Expansión):** Espacios métricos, identificación de bordes, homotopías, teoría de Morse, nudos y proyección estereográfica.
+- [ ] **Fase 8 — Ecuaciones Diferenciales y Geometría Diferencial (Geodésicas):** Campos de pendientes, retratos de fase 2D/3D (RK4), atractores caóticos, geodésicas sobre superficies, curvatura Gaussiana/media y transporte paralelo.
 
 ---
 
@@ -180,3 +181,20 @@ La arquitectura actual (`math_core` con compilación a bytecode y números duale
 1. **Nivel 1 (rápido, alto impacto visual):** Proyección estereográfica, deformación del cuadrado $[0,1]^2 \to$ toro/Möbius/Klein y bolas en métricas $L_p$.
 2. **Nivel 2 (cálculo + topología):** Subniveles de Morse $z \le c$ con puntos críticos, número de enrollamiento y homotopías en $\mathbb{R}^2 \setminus \{0\}$.
 3. **Nivel 3 (geometría avanzada):** Nudos tóricos tubulares, espacios recubridores y fibración de Hopf.
+
+---
+
+## 11. Ecuaciones Diferenciales y Geometría Diferencial / Geodésicas (Fase 8)
+
+El motor actual (`CompiledExpr` sin asignaciones en heap + diferenciación automática `Dual` + `glow` 3D) hace que la integración numérica de **EDO (Runge–Kutta 4)** y el cálculo de **geodésicas sobre superficies** sean muy rápidos incluso en WebAssembly a 60 FPS:
+
+| Área / Concepto | Representación Visual Interactiva | Encaje en el Motor (`math_core` + `renderer`) |
+| :--- | :--- | :--- |
+| **EDO de 1.er orden ($y' = f(x, y)$)** | Campo de pendientes (*slope field*), isoclinas y curvas solución trazadas al hacer clic en cualquier condición inicial $(x_0, y_0)$. | Integrador **RK4** (hacia delante y hacia atrás) sobre `CompiledExpr` + segmentos en `viewport_2d`. |
+| **Sistemas autónomos 2D ($\dot{x}=P, \dot{y}=Q$)** | Retrato de fase, campo vectorial, nulclinas ($P=0, Q=0$), clasificación de equilibrios (silla, nodo, foco, centro) y partículas animadas. | Jacobiana exacta con `Dual` + RK4 + curvas implícitas (*Marching Squares*) para las nulclinas. |
+| **Sistemas 3D y caos ($\dot{x}, \dot{y}, \dot{z}$)** | Atractores de Lorenz, Rössler, péndulo doble/esférico y comparación en vivo de dos trayectorias con separación inicial $10^{-3}$ (efecto mariposa). | RK4 en 3D + `OverlayLine` con degradado temporal y partículas animadas en `Scene3D`. |
+| **EDO de 2.º orden ($y'' = f(t, y, y')$)** | Reducción automática a sistema de 1.er orden para osciladores armónicos, amortiguados, forzados y resonancia con *sliders* de parámetros. | Mismo integrador RK4 reutilizado sobre $(y, v=y')$. |
+| **Geodésicas sobre superficies** | Lanzar geodésicas desde un punto $(u_0, v_0)$ con ángulo de disparo $\theta$ (slider) sobre esfera, toro, paraboloide o silla de montar; ver convergencia ($K>0$) o divergencia ($K<0$). | Primera Forma Fundamental $(E, F, G)$ con `Dual`, símbolos de Christoffel $\Gamma^k_{ij}$ numéricos e integración RK4 del sistema $\ddot{u}^k + \Gamma^k_{ij}\dot{u}^i\dot{u}^j = 0$. |
+| **Curvatura Gaussiana ($K$) y Media ($H$)** | Nuevo modo de color 3D que pinta cualquier superficie según $K > 0$ (elíptica), $K = 0$ (parabólica) o $K < 0$ (hiperbólica). | Primera y Segunda Forma Fundamental en `mesh_gen.rs` guardadas en `Vertex3D.scalar`. |
+| **Transporte paralelo y holonomía** | Deslizar un vector tangente a lo largo de un lazo cerrado sobre una superficie (e.g. triángulo esférico) y medir el ángulo de rotación final ($\Delta\alpha = \iint K\,dA$). | Integración RK4 de la ecuación de transporte paralelo $\dot{V}^k + \Gamma^k_{ij}\dot{u}^i V^j = 0$ + `push_arrow_3d`. |
+| **Marco de Frenet–Serret $(\vec{T}, \vec{N}, \vec{B})$** | Triedro móvil ortonormal, curvatura $\kappa$, torsión $\tau$ y círculo osculador animado a lo largo de cualquier curva 3D. | Derivadas sucesivas + `push_arrow_3d` y círculo en `OverlayLine`. |
